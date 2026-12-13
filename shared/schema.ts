@@ -109,6 +109,10 @@ export interface SavedVocabItem {
   savedAt: string;
   reviewCount: number;
   lastReviewedAt?: string;
+  easeFactor?: number;
+  intervalDays?: number;
+  repetitions?: number;
+  nextReviewAt?: string;
 }
 
 export interface StudyState {

@@ -1,5 +1,12 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { SavedVocabItem } from '../../shared/schema';
+import {
+  SrsRating,
+  formatDueStatus,
+  isCardDue,
+  previewRatingIntervals,
+  sortVocabBySrs
+} from '../../shared/srs';
 
 interface VocabNotesDrawerProps {
   isOpen: boolean;
@@ -11,7 +18,7 @@ interface VocabNotesDrawerProps {
   onSpeakWord: (text: string) => void;
   onToggleMastered: (id: string) => void;
   onDeleteVocab: (id: string) => void;
-  onReviewVocab: (id: string, mastered: boolean) => void;
+  onReviewVocab: (id: string, rating: SrsRating) => void;
   onChangeNotes: (notes: string) => void;
 }
 
@@ -33,11 +40,13 @@ export function VocabNotesDrawer({
   const [flashcardOpen, setFlashcardOpen] = useState(false);
   const [cardIdx, setCardIdx] = useState(0);
   const [cardFlipped, setCardFlipped] = useState(false);
+  const [srsFeedback, setSrsFeedback] = useState('');
   const [quickNote, setQuickNote] = useState('');
   const [localNotes, setLocalNotes] = useState(notes);
   const [savedToast, setSavedToast] = useState(false);
   const isComposingRef = useRef(false);
   const saveTimerRef = useRef<any>(null);
+  const feedbackTimerRef = useRef<any>(null);
 
   useEffect(() => {
     setLocalNotes(notes);
@@ -47,15 +56,45 @@ export function VocabNotesDrawer({
     if (!isOpen) {
       setFlashcardOpen(false);
       setCardFlipped(false);
+      setSrsFeedback('');
     }
   }, [isOpen]);
 
   const lessonVocab = vocab.filter((v) => v.lessonId === lessonId);
-  const displayedVocab = scope === 'lesson' ? lessonVocab : vocab;
-  const flashcardDeck = displayedVocab.filter((v) => !v.mastered).length > 0
-    ? displayedVocab.filter((v) => !v.mastered)
-    : displayedVocab;
-  const activeCard = flashcardDeck[cardIdx % Math.max(1, flashcardDeck.length)];
+  const scopedVocab = scope === 'lesson' ? lessonVocab : vocab;
+  const sortedVocab = sortVocabBySrs(scopedVocab);
+  const dueVocab = sortedVocab.filter((v) => isCardDue(v));
+  const dueCount = dueVocab.length;
+
+  const flashcardDeck = dueVocab.length > 0 ? dueVocab : sortedVocab;
+  const activeCard =
+    flashcardDeck.length > 0 ? flashcardDeck[cardIdx % flashcardDeck.length] : undefined;
+  const ratingPreviews = activeCard ? previewRatingIntervals(activeCard) : null;
+
+  const handleRateCard = (rating: SrsRating) => {
+    if (!activeCard) return;
+    const intervals = previewRatingIntervals(activeCard);
+    const label =
+      rating === 'again'
+        ? `Nhắc lại sau ${intervals.again}`
+        : rating === 'hard'
+        ? `Hẹn ôn lại sau ${intervals.hard}`
+        : `Hẹn ôn lại sau ${intervals.good}`;
+
+    const wasDueDeck = dueVocab.length > 0;
+    onReviewVocab(activeCard.id, rating);
+    setCardFlipped(false);
+    setSrsFeedback(label);
+    if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
+    feedbackTimerRef.current = setTimeout(() => setSrsFeedback(''), 1500);
+
+    // If card graduates out of due deck (hard/good), keep index at current slot; if again, advance
+    if (!wasDueDeck || rating === 'again') {
+      setCardIdx((i) => i + 1);
+    } else if (dueVocab.length <= 1) {
+      setCardIdx(0);
+    }
+  };
 
   const commitNotes = (nextVal: string) => {
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
@@ -159,7 +198,7 @@ export function VocabNotesDrawer({
                   </button>
                 </div>
 
-                {displayedVocab.length > 0 && (
+                {sortedVocab.length > 0 && (
                   <button
                     type="button"
                     className={`flashcard-launch-btn ${flashcardOpen ? 'active' : ''}`}
@@ -170,16 +209,43 @@ export function VocabNotesDrawer({
                     }}
                     data-testid="flashcard-toggle-btn"
                   >
-                    {flashcardOpen ? 'Danh sách' : '⚡ Ôn nhanh'}
+                    {flashcardOpen
+                      ? 'Danh sách'
+                      : dueCount > 0
+                      ? `⚡ Ôn ngay (${dueCount})`
+                      : '⚡ Ôn tất cả'}
                   </button>
                 )}
               </div>
 
-              {flashcardOpen && activeCard ? (
+              {flashcardOpen && activeCard && ratingPreviews ? (
                 <div className="flashcard-stage" data-testid="flashcard-stage">
-                  <div className="flashcard-counter">
-                    Thẻ {(cardIdx % flashcardDeck.length) + 1} / {flashcardDeck.length}
+                  {dueCount === 0 && (
+                    <div className="srs-caught-up-banner" data-testid="srs-caught-up-banner">
+                      ✓ Đã ôn hết thẻ đến hạn — đang ôn trước
+                    </div>
+                  )}
+
+                  <div className="flashcard-meta-row">
+                    <span className="flashcard-counter">
+                      Thẻ {(cardIdx % flashcardDeck.length) + 1} / {flashcardDeck.length}
+                      {dueCount > 0 ? ` • ${dueCount} cần ôn` : ''}
+                    </span>
+                    <button
+                      type="button"
+                      className="fc-speak-mini"
+                      onClick={() => onSpeakWord(activeCard.text)}
+                      aria-label={`Nghe phát âm ${activeCard.text}`}
+                    >
+                      🔊 Nghe
+                    </button>
                   </div>
+
+                  {srsFeedback && (
+                    <div className="srs-feedback-toast" data-testid="srs-feedback-toast">
+                      {srsFeedback}
+                    </div>
+                  )}
 
                   <div
                     className={`flashcard-box ${cardFlipped ? 'flipped' : ''}`}
@@ -205,36 +271,34 @@ export function VocabNotesDrawer({
                   <div className="flashcard-actions">
                     <button
                       type="button"
-                      className="fc-btn"
-                      onClick={() => onSpeakWord(activeCard.text)}
+                      className="fc-btn again"
+                      onClick={() => handleRateCard('again')}
+                      data-testid="srs-btn-again"
                     >
-                      🔊 Nghe
+                      <span>↻ Quên</span>
+                      <span className="fc-btn-sub">{ratingPreviews.again}</span>
                     </button>
                     <button
                       type="button"
-                      className="fc-btn"
-                      onClick={() => {
-                        onReviewVocab(activeCard.id, false);
-                        setCardFlipped(false);
-                        setCardIdx((i) => i + 1);
-                      }}
+                      className="fc-btn hard"
+                      onClick={() => handleRateCard('hard')}
+                      data-testid="srs-btn-hard"
                     >
-                      ↻ Ôn lại
+                      <span>🤔 Khó</span>
+                      <span className="fc-btn-sub">{ratingPreviews.hard}</span>
                     </button>
                     <button
                       type="button"
                       className="fc-btn primary"
-                      onClick={() => {
-                        onReviewVocab(activeCard.id, true);
-                        setCardFlipped(false);
-                        setCardIdx((i) => i + 1);
-                      }}
+                      onClick={() => handleRateCard('good')}
+                      data-testid="srs-btn-good"
                     >
-                      ✓ Đã thuộc
+                      <span>✓ Nhớ</span>
+                      <span className="fc-btn-sub">{ratingPreviews.good}</span>
                     </button>
                   </div>
                 </div>
-              ) : displayedVocab.length === 0 ? (
+              ) : sortedVocab.length === 0 ? (
                 <div className="drawer-empty">
                   <div className="empty-icon">📖</div>
                   <p>Chưa có từ vựng nào được lưu.</p>
@@ -244,45 +308,51 @@ export function VocabNotesDrawer({
                 </div>
               ) : (
                 <div className="vocab-list" data-testid="vocab-list">
-                  {displayedVocab.map((item) => (
-                    <div key={item.id} className={`vocab-card ${item.mastered ? 'mastered' : ''}`}>
-                      <div className="vocab-card-main">
-                        <div className="vocab-word-row">
-                          <span className="vocab-word">{item.text}</span>
-                          {item.ipa && <span className="vocab-ipa">{item.ipa}</span>}
+                  {sortedVocab.map((item) => {
+                    const dueInfo = formatDueStatus(item);
+                    return (
+                      <div key={item.id} className={`vocab-card ${item.mastered ? 'mastered' : ''}`}>
+                        <div className="vocab-card-main">
+                          <div className="vocab-word-row">
+                            <span className="vocab-word">{item.text}</span>
+                            {item.ipa && <span className="vocab-ipa">{item.ipa}</span>}
+                          </div>
+                          <div className="vocab-meaning">{item.meaning}</div>
+                          <span className={`srs-pill ${dueInfo.tone}`} data-testid={`srs-pill-${item.id}`}>
+                            {dueInfo.label}
+                          </span>
                         </div>
-                        <div className="vocab-meaning">{item.meaning}</div>
+                        <div className="vocab-card-actions">
+                          <button
+                            type="button"
+                            className="vocab-icon-btn speak"
+                            onClick={() => onSpeakWord(item.text)}
+                            aria-label={`Phát âm ${item.text}`}
+                          >
+                            🔊
+                          </button>
+                          <button
+                            type="button"
+                            className={`vocab-icon-btn star ${item.mastered ? 'done' : ''}`}
+                            onClick={() => onToggleMastered(item.id)}
+                            aria-label={item.mastered ? 'Đánh dấu chưa thuộc' : 'Đánh dấu đã thuộc'}
+                            title={item.mastered ? 'Đã thuộc' : 'Đánh dấu đã thuộc'}
+                          >
+                            {item.mastered ? '✓' : '★'}
+                          </button>
+                          <button
+                            type="button"
+                            className="vocab-icon-btn del"
+                            onClick={() => onDeleteVocab(item.id)}
+                            aria-label={`Xoá ${item.text}`}
+                            title="Xoá từ"
+                          >
+                            ✕
+                          </button>
+                        </div>
                       </div>
-                      <div className="vocab-card-actions">
-                        <button
-                          type="button"
-                          className="vocab-icon-btn speak"
-                          onClick={() => onSpeakWord(item.text)}
-                          aria-label={`Phát âm ${item.text}`}
-                        >
-                          🔊
-                        </button>
-                        <button
-                          type="button"
-                          className={`vocab-icon-btn star ${item.mastered ? 'done' : ''}`}
-                          onClick={() => onToggleMastered(item.id)}
-                          aria-label={item.mastered ? 'Đánh dấu chưa thuộc' : 'Đánh dấu đã thuộc'}
-                          title={item.mastered ? 'Đã thuộc' : 'Đánh dấu đã thuộc'}
-                        >
-                          {item.mastered ? '✓' : '★'}
-                        </button>
-                        <button
-                          type="button"
-                          className="vocab-icon-btn del"
-                          onClick={() => onDeleteVocab(item.id)}
-                          aria-label={`Xoá ${item.text}`}
-                          title="Xoá từ"
-                        >
-                          ✕
-                        </button>
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>

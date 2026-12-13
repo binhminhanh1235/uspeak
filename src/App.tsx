@@ -9,6 +9,7 @@ import {
   tokenizeSentenceFallback
 } from '../shared/schema';
 import { STARTER_LESSONS } from '../shared/starter-lessons';
+import { DAY_MS, DEFAULT_EASE_FACTOR, SrsRating, computeNextReview } from '../shared/srs';
 import { getThemeById, pickRandomNextTheme } from '../shared/themes';
 import { BottomControlBar } from './components/BottomControlBar';
 import { DynamicMediaArea } from './components/DynamicMediaArea';
@@ -408,6 +409,7 @@ export function App() {
           vocab: prev.vocab.filter((v) => normalizeWordKey(v.text) !== key)
         };
       }
+      const nowIso = new Date().toISOString();
       const item: SavedVocabItem = {
         id: `v-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         lessonId: currentLesson.id,
@@ -417,8 +419,12 @@ export function App() {
         ipa: token.ipa,
         pos: token.pos,
         mastered: false,
-        savedAt: new Date().toISOString(),
-        reviewCount: 0
+        savedAt: nowIso,
+        reviewCount: 0,
+        easeFactor: DEFAULT_EASE_FACTOR,
+        intervalDays: 0,
+        repetitions: 0,
+        nextReviewAt: nowIso
       };
       return {
         ...prev,
@@ -621,7 +627,23 @@ export function App() {
         onToggleMastered={(id) =>
           updateStudyState((prev) => ({
             ...prev,
-            vocab: prev.vocab.map((v) => (v.id === id ? { ...v, mastered: !v.mastered } : v))
+            vocab: prev.vocab.map((v) => {
+              if (v.id !== id) return v;
+              const nextMastered = !v.mastered;
+              const nowMs = Date.now();
+              return nextMastered
+                ? {
+                    ...v,
+                    mastered: true,
+                    intervalDays: Math.max(v.intervalDays || 0, 7),
+                    nextReviewAt: new Date(nowMs + 7 * DAY_MS).toISOString()
+                  }
+                : {
+                    ...v,
+                    mastered: false,
+                    nextReviewAt: new Date(nowMs).toISOString()
+                  };
+            })
           }))
         }
         onDeleteVocab={(id) =>
@@ -630,19 +652,10 @@ export function App() {
             vocab: prev.vocab.filter((v) => v.id !== id)
           }))
         }
-        onReviewVocab={(id, mastered) =>
+        onReviewVocab={(id, rating: SrsRating) =>
           updateStudyState((prev) => ({
             ...prev,
-            vocab: prev.vocab.map((v) =>
-              v.id === id
-                ? {
-                    ...v,
-                    mastered,
-                    reviewCount: (v.reviewCount || 0) + 1,
-                    lastReviewedAt: new Date().toISOString()
-                  }
-                : v
-            )
+            vocab: prev.vocab.map((v) => (v.id === id ? computeNextReview(v, rating) : v))
           }))
         }
         onChangeNotes={(val) =>

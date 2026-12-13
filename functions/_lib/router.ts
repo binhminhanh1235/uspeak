@@ -14,6 +14,7 @@ import {
   saveStudyStateToStore
 } from './store';
 import { getLessonSpec } from '../../shared/starter-lessons';
+import { isCardDue, sortVocabBySrs } from '../../shared/srs';
 import { validateLesson } from '../../shared/validator';
 
 const CORS_HEADERS = {
@@ -157,11 +158,12 @@ export const MCP_TOOLS_MANIFEST = [
   {
     name: 'get_saved_vocabulary',
     description:
-      'Lấy danh sách từ vựng & ghi chú mà người dùng đã lưu trên uSpeak để AI agent tạo bài ôn tập cá nhân hoá.',
+      'Lấy danh sách từ vựng & ghi chú mà người dùng đã lưu trên uSpeak (sắp xếp theo ưu tiên SM-2: từ sắp quên/đến hạn lên đầu) để AI agent tạo bài ôn tập cá nhân hoá.',
     inputSchema: {
       type: 'object',
       properties: {
-        onlyUnmastered: { type: 'boolean', description: 'Chỉ lấy từ chưa thuộc' }
+        onlyUnmastered: { type: 'boolean', description: 'Chỉ lấy từ chưa thuộc' },
+        onlyDue: { type: 'boolean', description: 'Chỉ lấy các từ đã đến hạn ôn tập SM-2' }
       }
     }
   }
@@ -214,10 +216,14 @@ async function executeMcpTool(name: string, args: any = {}, context: any = {}) {
     }
     case 'get_saved_vocabulary': {
       const state = await getStudyStateFromStore(context);
-      const vocab = args.onlyUnmastered ? state.vocab.filter((v) => !v.mastered) : state.vocab;
+      let vocab = sortVocabBySrs(state.vocab);
+      const dueCount = vocab.filter((v) => isCardDue(v)).length;
+      if (args.onlyUnmastered) vocab = vocab.filter((v) => !v.mastered);
+      if (args.onlyDue) vocab = vocab.filter((v) => isCardDue(v));
       return {
         data: {
           count: vocab.length,
+          dueCount,
           savedLessonIds: state.savedLessonIds,
           vocab,
           notesByLesson: state.notesByLesson

@@ -116,10 +116,11 @@ describe('uSpeak MCP Server & REST API', () => {
 
     const vocabRes = await callMcp('tools/call', {
       name: 'get_saved_vocabulary',
-      arguments: { onlyUnmastered: true }
+      arguments: { onlyUnmastered: true, onlyDue: true }
     });
     const vocabData = JSON.parse(vocabRes.json.result.content[0].text);
     expect(vocabData.count).toBe(1);
+    expect(vocabData.dueCount).toBe(1);
     expect(vocabData.vocab[0].text).toBe('focused on');
   });
 
