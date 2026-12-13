@@ -70,11 +70,11 @@ export function TranscriptArea({
   ) => {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
     const targetEl = e.currentTarget as HTMLElement;
-    const rect = targetEl.getBoundingClientRect();
     pointerOriginRef.current = { x: e.clientX, y: e.clientY, triggered: false };
 
     clearHoldTimer();
     holdTimerRef.current = setTimeout(() => {
+      const rect = targetEl.getBoundingClientRect();
       if (pointerOriginRef.current) {
         pointerOriginRef.current.triggered = true;
       }
@@ -95,6 +95,40 @@ export function TranscriptArea({
         }
       });
     }, 300);
+  };
+
+  const handleTokenKeyDown = (
+    e: KeyboardEvent,
+    sentenceId: string,
+    token: LessonToken,
+    tIdx: number
+  ) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      e.stopPropagation();
+      const targetEl = e.currentTarget as HTMLElement;
+      const rect = targetEl.getBoundingClientRect();
+      onTokenHoldLookup({
+        lessonId: lesson.id,
+        sentenceId,
+        token,
+        anchorRect: {
+          top: rect.top,
+          left: rect.left,
+          bottom: rect.bottom,
+          width: rect.width
+        }
+      });
+    } else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+      const parent = (e.currentTarget as HTMLElement).parentElement;
+      if (!parent) return;
+      const items = Array.from(parent.querySelectorAll<HTMLElement>('.token-span'));
+      const nextIdx = e.key === 'ArrowRight' ? tIdx + 1 : tIdx - 1;
+      if (nextIdx >= 0 && nextIdx < items.length) {
+        e.preventDefault();
+        items[nextIdx].focus();
+      }
+    }
   };
 
   const handleTokenPointerMove = (e: PointerEvent) => {
@@ -202,8 +236,12 @@ export function TranscriptArea({
                   const isSavedWord = savedVocabKeys.has(normalizeWordKey(tok.text));
 
                   return (
-                    <span
+                      <span
                       key={`${sentence.id}-t-${tIdx}`}
+                      role="button"
+                      tabIndex={0}
+                      aria-haspopup="dialog"
+                      aria-label={`Tra từ ${tok.text}`}
                       className={`token-span ${isLookedUp ? 'lookup-active' : ''} ${
                         isKaraoke ? 'karaoke-active' : ''
                       } ${isSavedWord ? 'is-saved' : ''}`}
@@ -211,7 +249,11 @@ export function TranscriptArea({
                       onPointerDown={(e) => handleTokenPointerDown(e as any, sentence.id, tok)}
                       onPointerMove={(e) => handleTokenPointerMove(e as any)}
                       onPointerUp={(e) => handleTokenPointerEnd(e as any, sIdx)}
-                      onPointerCancel={clearHoldTimer}
+                      onPointerCancel={() => {
+                        clearHoldTimer();
+                        pointerOriginRef.current = null;
+                      }}
+                      onKeyDown={(e) => handleTokenKeyDown(e as any, sentence.id, tok, tIdx)}
                       onContextMenu={(e) => e.preventDefault()}
                     >
                       {tok.text}{' '}
@@ -222,7 +264,16 @@ export function TranscriptArea({
 
               <div
                 className={`sentence-vi ${isViBlurred ? 'blind-blurred' : ''}`}
+                role={blindListening ? 'button' : undefined}
+                tabIndex={blindListening ? 0 : undefined}
+                aria-expanded={blindListening ? !isViBlurred : undefined}
                 onClick={(e) => toggleRevealBlind(e, sentence.id)}
+                onKeyDown={(e) => {
+                  if (blindListening && (e.key === 'Enter' || e.key === ' ')) {
+                    e.preventDefault();
+                    toggleRevealBlind(e as any, sentence.id);
+                  }
+                }}
                 title={isViBlurred ? 'Chạm để hé lộ bản dịch' : undefined}
               >
                 {sentence.vi}

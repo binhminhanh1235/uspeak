@@ -1,4 +1,4 @@
-import { useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { DEFAULT_MUSIC_TRACKS, MusicTrack } from '../lib/audio/music-ducking';
 
 interface BottomControlBarProps {
@@ -77,6 +77,28 @@ export function BottomControlBar({
   onChangeMusicVolume
 }: BottomControlBarProps) {
   const [audioMenuOpen, setAudioMenuOpen] = useState(false);
+  const popoverRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!audioMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (popoverRef.current && !popoverRef.current.contains(e.target as Node)) {
+        setAudioMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setAudioMenuOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [audioMenuOpen]);
 
   const gapPct =
     shadowingGapTotalMs > 0
@@ -119,10 +141,21 @@ export function BottomControlBar({
       )}
 
       {audioMenuOpen && (
-        <div className="audio-popover" data-testid="audio-settings-popover">
+        <div
+          ref={popoverRef}
+          className="audio-popover"
+          role="dialog"
+          aria-label="Âm thanh & Luyện nghe"
+          data-testid="audio-settings-popover"
+        >
           <div className="audio-pop-header">
             <span>Âm thanh &amp; Luyện nghe</span>
-            <button type="button" className="icon-close-sm" onClick={() => setAudioMenuOpen(false)}>
+            <button
+              type="button"
+              className="icon-close-sm"
+              aria-label="Đóng cài đặt âm thanh"
+              onClick={() => setAudioMenuOpen(false)}
+            >
               ✕
             </button>
           </div>

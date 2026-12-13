@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { TopicSummary } from '../../shared/schema';
+import { useFocusTrap } from '../lib/useFocusTrap';
 
 interface TopicQuickPickerProps {
   isOpen: boolean;
@@ -51,6 +52,9 @@ export function TopicQuickPicker({
     });
   }, [topics, normalizedQuery]);
 
+  const sheetRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(isOpen, sheetRef);
+
   if (!isOpen) return null;
 
   const showAllOption =
@@ -59,17 +63,18 @@ export function TopicQuickPicker({
 
   return (
     <div
+      ref={sheetRef}
       className="topic-picker-backdrop"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
-      aria-label="Chọn chủ đề học"
+      aria-labelledby="topic-picker-title"
       data-testid="topic-quick-picker"
     >
       <div className="topic-picker-sheet" onClick={(e) => e.stopPropagation()}>
         <div className="topic-picker-head">
           <div>
-            <div className="topic-picker-title">Chọn chủ đề Feed</div>
+            <div id="topic-picker-title" className="topic-picker-title">Chọn chủ đề Feed</div>
             {savedOnlyMode && (
               <div className="topic-picker-sub">★ Đang bật chế độ chỉ học bài Đã lưu</div>
             )}
