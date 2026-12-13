@@ -228,4 +228,37 @@ describe('uSpeak MCP Server & REST API', () => {
     });
     expect(badMedia.json.result.isError).toBe(true);
   });
+
+  it('supports Streamable HTTP GET SSE 405, DELETE 204, protocolVersion negotiation, and JSON-RPC batch', async () => {
+    const sseGet = await handleMcpRequest(
+      new Request('http://localhost:5173/mcp', {
+        method: 'GET',
+        headers: { Accept: 'text/event-stream' }
+      })
+    );
+    expect(sseGet.status).toBe(405);
+
+    const delRes = await handleMcpRequest(new Request('http://localhost:5173/mcp', { method: 'DELETE' }));
+    expect(delRes.status).toBe(204);
+
+    const initNew = await callMcp('initialize', { protocolVersion: '2025-03-26' });
+    expect(initNew.json.result.protocolVersion).toBe('2025-03-26');
+
+    const batchRes = await handleMcpRequest(
+      new Request('http://localhost:5173/mcp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify([
+          { jsonrpc: '2.0', id: 1, method: 'ping' },
+          { jsonrpc: '2.0', method: 'notifications/initialized' },
+          { jsonrpc: '2.0', id: 2, method: 'tools/list' }
+        ])
+      })
+    );
+    expect(batchRes.status).toBe(200);
+    const batchJson = await batchRes.json();
+    expect(Array.isArray(batchJson)).toBe(true);
+    expect(batchJson).toHaveLength(2);
+    expect(batchJson[1].result.tools).toHaveLength(13);
+  });
 });

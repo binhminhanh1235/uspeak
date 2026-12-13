@@ -23,7 +23,8 @@ const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
   'Access-Control-Allow-Headers':
-    'Content-Type, Authorization, X-MCP-Secret, X-Admin-Secret, X-Gist-Token, X-Gist-Id'
+    'Content-Type, Accept, Authorization, Mcp-Session-Id, MCP-Protocol-Version, Last-Event-ID, X-MCP-Secret, X-Admin-Secret, X-Gist-Token, X-Gist-Id',
+  'Access-Control-Expose-Headers': 'Mcp-Session-Id, MCP-Protocol-Version'
 };
 
 export function jsonResponse(data: unknown, status = 200): Response {
@@ -293,11 +294,29 @@ export async function handleMcpRequest(
   }
 
   if (request.method === 'GET') {
+    const accept = (request.headers.get('accept') || '').toLowerCase();
+    if (accept.includes('text/event-stream')) {
+      return new Response('Method Not Allowed: SSE stream not offered on stateless MCP endpoint', {
+        status: 405,
+        headers: { Allow: 'POST, OPTIONS', ...CORS_HEADERS }
+      });
+    }
     return jsonResponse({
       name: 'uspeak-mcp',
       version: '1.0.0',
       transport: 'HTTP JSON-RPC 2.0 (Stateless)',
       tools: MCP_TOOLS_MANIFEST.map((t) => t.name)
+    });
+  }
+
+  if (request.method === 'DELETE') {
+    return new Response(null, { status: 204, headers: CORS_HEADERS });
+  }
+
+  if (request.method !== 'POST') {
+    return new Response('Method Not Allowed', {
+      status: 405,
+      headers: { Allow: 'GET, POST, DELETE, OPTIONS', ...CORS_HEADERS }
     });
   }
 
@@ -308,62 +327,95 @@ export async function handleMcpRequest(
     return jsonResponse({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }, 400);
   }
 
-  try {
-    if (!body || typeof body !== 'object') {
-      return jsonResponse({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }, 400);
+  const SUPPORTED_PROTOCOL_VERSIONS = new Set(['2024-11-05', '2025-03-26', '2025-06-18']);
+
+  async function processSingleRpc(msg: any): Promise<{ status: number; payload: any | null }> {
+    if (!msg || typeof msg !== 'object' || Array.isArray(msg)) {
+      return {
+        status: 400,
+        payload: { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } }
+      };
     }
 
-    const { id, method, params } = body;
+    const { id, method, params } = msg;
 
     if (typeof method === 'string' && method.startsWith('notifications/')) {
-      return new Response(null, { status: 204, headers: CORS_HEADERS });
+      return { status: 204, payload: null };
     }
 
     switch (method) {
-      case 'initialize':
-        return jsonResponse({
-          jsonrpc: '2.0',
-          id,
-          result: {
-            protocolVersion: '2024-11-05',
-            capabilities: { tools: {} },
-            serverInfo: { name: 'uspeak-mcp', version: '1.0.0' }
+      case 'initialize': {
+        const clientVer = typeof params?.protocolVersion === 'string' ? params.protocolVersion : '';
+        const protocolVersion = SUPPORTED_PROTOCOL_VERSIONS.has(clientVer) ? clientVer : '2024-11-05';
+        return {
+          status: 200,
+          payload: {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              protocolVersion,
+              capabilities: { tools: {} },
+              serverInfo: { name: 'uspeak-mcp', version: '1.0.0' }
+            }
           }
-        });
+        };
+      }
       case 'ping':
-        return jsonResponse({ jsonrpc: '2.0', id, result: {} });
+        return { status: 200, payload: { jsonrpc: '2.0', id, result: {} } };
       case 'tools/list':
-        return jsonResponse({
-          jsonrpc: '2.0',
-          id,
-          result: { tools: MCP_TOOLS_MANIFEST }
-        });
+        return { status: 200, payload: { jsonrpc: '2.0', id, result: { tools: MCP_TOOLS_MANIFEST } } };
       case 'tools/call': {
         const toolName = params?.name;
         if (typeof toolName !== 'string' || !toolName.trim()) {
-          return jsonResponse(
-            { jsonrpc: '2.0', id: id ?? null, error: { code: -32602, message: 'Invalid params: missing tool name' } },
-            400
-          );
+          return {
+            status: 400,
+            payload: { jsonrpc: '2.0', id: id ?? null, error: { code: -32602, message: 'Invalid params: missing tool name' } }
+          };
         }
         const toolArgs = params?.arguments || {};
         const { isError, data } = await executeMcpTool(toolName, toolArgs, { ...context, request });
-        return jsonResponse({
-          jsonrpc: '2.0',
-          id,
-          result: {
-            content: [{ type: 'text', text: JSON.stringify(data, null, 2) }],
-            isError: Boolean(isError)
+        return {
+          status: 200,
+          payload: {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              content: [{ type: 'text', text: JSON.stringify(data, null, 2) }],
+              isError: Boolean(isError)
+            }
           }
-        });
+        };
       }
       default:
-        return jsonResponse({
-          jsonrpc: '2.0',
-          id,
-          error: { code: -32601, message: `Method not found: ${method}` }
-        });
+        return {
+          status: 200,
+          payload: {
+            jsonrpc: '2.0',
+            id: id ?? null,
+            error: { code: -32601, message: `Method not found: ${method}` }
+          }
+        };
     }
+  }
+
+  try {
+    if (Array.isArray(body)) {
+      if (body.length === 0) {
+        return jsonResponse({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } }, 400);
+      }
+      const results = await Promise.all(body.map((item) => processSingleRpc(item)));
+      const payloads = results.map((r) => r.payload).filter((p) => p !== null);
+      if (payloads.length === 0) {
+        return new Response(null, { status: 204, headers: CORS_HEADERS });
+      }
+      return jsonResponse(payloads, 200);
+    }
+
+    const single = await processSingleRpc(body);
+    if (single.payload === null) {
+      return new Response(null, { status: single.status, headers: CORS_HEADERS });
+    }
+    return jsonResponse(single.payload, single.status);
   } catch (err: any) {
     return jsonResponse(
       { jsonrpc: '2.0', id: null, error: { code: -32603, message: err?.message || 'Internal error' } },
