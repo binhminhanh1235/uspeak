@@ -5,6 +5,7 @@ import {
   deleteLessonFromStore,
   deleteTopicFromStore,
   getAllLessonsFromStore,
+  getAllLessonsWithTombstonesFromStore,
   getLessonByIdFromStore,
   getLessonIndexFromStore,
   getMediaFromStore,
@@ -487,8 +488,8 @@ export async function handleApiRequest(request: Request, context: any = {}): Pro
     if (method === 'GET') {
       const full = url.searchParams.get('full') === '1';
       if (full) {
-        const lessons = await getAllLessonsFromStore(ctx);
-        return jsonResponse({ count: lessons.length, lessons });
+        const { lessons, deletedLessonIds } = await getAllLessonsWithTombstonesFromStore(ctx);
+        return jsonResponse({ count: lessons.length, lessons, deletedLessonIds });
       }
       const topic = url.searchParams.get('topic') || undefined;
       const tag = url.searchParams.get('tag') || undefined;
@@ -582,10 +583,11 @@ export async function handleApiRequest(request: Request, context: any = {}): Pro
       return jsonResponse({ state });
     }
     if (method === 'PUT') {
+      if (!checkSecretAuthorized(ctx)) return jsonResponse({ error: 'Unauthorized' }, 401);
       const parsed = await parseJsonBody(request);
       if (!parsed.ok) return jsonResponse({ error: 'Invalid JSON body' }, 400);
       const res = await saveStudyStateToStore(parsed.data?.state || parsed.data, ctx);
-      return jsonResponse(res);
+      return jsonResponse(res, res.ok ? 200 : 409);
     }
   }
 

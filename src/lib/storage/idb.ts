@@ -282,30 +282,83 @@ export async function idbSaveSettings(settings: UserSettings): Promise<void> {
   });
 }
 
+export interface OutboxEntry {
+  kind: 'upsertLesson' | 'deleteLesson' | 'upsertTopic' | 'deleteTopic';
+  key: string;
+  payload?: any;
+  ts: string;
+}
+
+const LS_OUTBOX_KEY = 'uspeak_outbox_v1';
+
+export function loadOutbox(): OutboxEntry[] {
+  try {
+    const raw = localStorage.getItem(LS_OUTBOX_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveOutbox(entries: OutboxEntry[]): void {
+  try {
+    localStorage.setItem(LS_OUTBOX_KEY, JSON.stringify(entries));
+  } catch {}
+}
+
+export function enqueueOutbox(entry: OutboxEntry): void {
+  const list = loadOutbox();
+  const isLessonOp = entry.kind === 'upsertLesson' || entry.kind === 'deleteLesson';
+  const isTopicOp = entry.kind === 'upsertTopic' || entry.kind === 'deleteTopic';
+  const filtered = list.filter((item) => {
+    if (item.key !== entry.key) return true;
+    if (isLessonOp && (item.kind === 'upsertLesson' || item.kind === 'deleteLesson')) return false;
+    if (isTopicOp && (item.kind === 'upsertTopic' || item.kind === 'deleteTopic')) return false;
+    return item.kind !== entry.kind;
+  });
+  filtered.push(entry);
+  saveOutbox(filtered);
+}
+
+export function removeOutboxEntry(kind: OutboxEntry['kind'], key: string): void {
+  const list = loadOutbox();
+  const next = list.filter((item) => !(item.kind === kind && item.key === key));
+  if (next.length !== list.length) saveOutbox(next);
+}
+
 export async function idbLoadStudyState(): Promise<StudyState> {
+  let lsState: StudyState | null = null;
   try {
     const lsRaw = localStorage.getItem(LS_STATE_KEY);
     if (lsRaw) {
-      const parsed = JSON.parse(lsRaw);
-      return { ...DEFAULT_STUDY_STATE, ...parsed };
+      lsState = { ...DEFAULT_STUDY_STATE, ...JSON.parse(lsRaw) };
     }
   } catch {}
 
   const db = await openDb();
-  if (!db) return { ...DEFAULT_STUDY_STATE };
+  if (!db) return lsState || { ...DEFAULT_STUDY_STATE };
 
-  return new Promise((resolve) => {
+  const idbState = await new Promise<StudyState | null>((resolve) => {
     try {
       const tx = db.transaction(STORE_META, 'readonly');
       const req = tx.objectStore(STORE_META).get(KEY_STUDY_STATE);
       req.onsuccess = () => {
-        resolve(req.result ? { ...DEFAULT_STUDY_STATE, ...req.result } : { ...DEFAULT_STUDY_STATE });
+        resolve(req.result ? { ...DEFAULT_STUDY_STATE, ...req.result } : null);
       };
-      req.onerror = () => resolve({ ...DEFAULT_STUDY_STATE });
+      req.onerror = () => resolve(null);
     } catch {
-      resolve({ ...DEFAULT_STUDY_STATE });
+      resolve(null);
     }
   });
+
+  if (lsState && idbState) {
+    const tLs = new Date(lsState.updatedAt || 0).getTime();
+    const tIdb = new Date(idbState.updatedAt || 0).getTime();
+    return tIdb > tLs ? idbState : lsState;
+  }
+  return idbState || lsState || { ...DEFAULT_STUDY_STATE };
 }
 
 export async function idbSaveStudyState(state: StudyState): Promise<void> {

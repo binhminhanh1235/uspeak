@@ -45,6 +45,7 @@ import {
 } from './lib/storage/idb';
 import {
   loadLessonsUnified,
+  reconcileStudyState,
   syncBatchLessonsToCloud,
   syncDeleteLessonsToCloud,
   syncDeleteTopicToCloud,
@@ -120,6 +121,11 @@ export function App() {
         if (!mounted) return;
         setSettings(loadedSettings);
         setStudyState(loadedState);
+        reconcileStudyState(loadedState).then((reconciled) => {
+          if (mounted && reconciled !== loadedState) {
+            setStudyState(reconciled);
+          }
+        }).catch(() => {});
         setCustomTopics(loadedLessons.topics);
         setLessons(loadedLessons.lessons);
         if (loadedLessons.lessons.length > 0) {
@@ -158,7 +164,9 @@ export function App() {
     setStudyState((prev) => {
       const next = { ...updater(prev), updatedAt: new Date().toISOString() };
       idbSaveStudyState(next);
-      syncStudyStateToCloud(next);
+      syncStudyStateToCloud(next, (serverState) => {
+        setStudyState(serverState);
+      });
       return next;
     });
   }, []);

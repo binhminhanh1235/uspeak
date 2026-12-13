@@ -311,6 +311,18 @@ export async function getAllLessonsFromStore(context: any = {}): Promise<Lesson[
   return withStoreLock(() => loadAllLessonsUnlocked(context));
 }
 
+export async function getAllLessonsWithTombstonesFromStore(
+  context: any = {}
+): Promise<{ lessons: Lesson[]; deletedLessonIds: string[] }> {
+  return withStoreLock(async () => {
+    const lessons = await loadAllLessonsUnlocked(context);
+    return {
+      lessons,
+      deletedLessonIds: Array.from(memoryDeletedLessonIds)
+    };
+  });
+}
+
 export async function getLessonIndexFromStore(
   filters: { topic?: string; tag?: string; level?: string; hasMedia?: boolean } = {},
   context: any = {}
@@ -727,14 +739,29 @@ export async function getStudyStateFromStore(context: any = {}): Promise<StudySt
   return memoryStudyState;
 }
 
-export async function saveStudyStateToStore(state: StudyState, context: any = {}): Promise<{ ok: boolean; state: StudyState }> {
+export async function saveStudyStateToStore(
+  state: StudyState,
+  context: any = {}
+): Promise<{ ok: boolean; error?: string; state: StudyState }> {
   return withStoreLock(async () => {
+    const fromBlob = await blobGetJson<StudyState>('study_state.json', context);
+    if (fromBlob && Array.isArray(fromBlob.vocab)) {
+      memoryStudyState = fromBlob;
+    }
+
     const normalized: StudyState = {
       savedLessonIds: Array.isArray(state.savedLessonIds) ? state.savedLessonIds : [],
       vocab: Array.isArray(state.vocab) ? state.vocab : [],
       notesByLesson: state.notesByLesson && typeof state.notesByLesson === 'object' ? state.notesByLesson : {},
       updatedAt: state.updatedAt || new Date().toISOString()
     };
+
+    const storedTime = new Date(memoryStudyState.updatedAt || 0).getTime();
+    const incomingTime = new Date(normalized.updatedAt || 0).getTime();
+    if (storedTime > incomingTime) {
+      return { ok: false, error: 'STALE_STATE', state: memoryStudyState };
+    }
+
     memoryStudyState = normalized;
     await blobSetJson('study_state.json', normalized, context);
     return { ok: true, state: normalized };

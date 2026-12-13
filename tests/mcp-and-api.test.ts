@@ -357,4 +357,54 @@ describe('uSpeak MCP Server & REST API', () => {
       )
     );
   });
+
+  it('exposes deletedLessonIds on GET /api/lessons?full=1 and returns 409 on stale PUT /api/study-state', async () => {
+    await handleApiRequest(
+      new Request('http://localhost:5173/api/lessons', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          lesson: {
+            id: 'redteam-tombstone-test',
+            title: 'Tombstone Test',
+            topic: 'tech',
+            sentences: [{ id: 's1', en: 'Test.', vi: 'Thử.' }]
+          }
+        })
+      })
+    );
+    await handleApiRequest(
+      new Request('http://localhost:5173/api/lessons/redteam-tombstone-test', { method: 'DELETE' })
+    );
+    const fullRes = await handleApiRequest(new Request('http://localhost:5173/api/lessons?full=1'));
+    const fullJson = await fullRes.json();
+    expect(Array.isArray(fullJson.deletedLessonIds)).toBe(true);
+    expect(fullJson.deletedLessonIds).toContain('redteam-tombstone-test');
+
+    const newerTs = new Date(Date.now() + 60_000).toISOString();
+    const putNewer = await handleApiRequest(
+      new Request('http://localhost:5173/api/study-state', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          state: { savedLessonIds: ['s-new'], vocab: [], notesByLesson: {}, updatedAt: newerTs }
+        })
+      })
+    );
+    expect(putNewer.status).toBe(200);
+
+    const putStale = await handleApiRequest(
+      new Request('http://localhost:5173/api/study-state', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          state: { savedLessonIds: ['s-old'], vocab: [], notesByLesson: {}, updatedAt: '2020-01-01T00:00:00.000Z' }
+        })
+      })
+    );
+    expect(putStale.status).toBe(409);
+    const staleJson = await putStale.json();
+    expect(staleJson.error).toBe('STALE_STATE');
+    expect(staleJson.state.savedLessonIds).toEqual(['s-new']);
+  });
 });
