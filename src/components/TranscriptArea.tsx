@@ -1,0 +1,236 @@
+import { useEffect, useRef, useState } from 'preact/hooks';
+import {
+  Lesson,
+  LessonToken,
+  normalizeWordKey,
+  tokenizeSentenceFallback
+} from '../../shared/schema';
+import { ActiveTokenLookup } from './TokenPopover';
+
+interface TranscriptAreaProps {
+  lesson: Lesson;
+  activeSentenceIdx: number;
+  activeKaraokeTokenIdx: number;
+  isPlaying: boolean;
+  blindListening: boolean;
+  activeLookup: ActiveTokenLookup | null;
+  savedVocabKeys: Set<string>;
+  onSelectSentence: (idx: number) => void;
+  onTokenHoldLookup: (lookup: ActiveTokenLookup) => void;
+  onSwipePrevLesson: () => void;
+  onSwipeNextLesson: () => void;
+}
+
+export function TranscriptArea({
+  lesson,
+  activeSentenceIdx,
+  activeKaraokeTokenIdx,
+  isPlaying,
+  blindListening,
+  activeLookup,
+  savedVocabKeys,
+  onSelectSentence,
+  onTokenHoldLookup,
+  onSwipePrevLesson,
+  onSwipeNextLesson
+}: TranscriptAreaProps) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const sentenceRefs = useRef<Map<number, HTMLDivElement>>(new Map());
+  const holdTimerRef = useRef<any>(null);
+  const pointerOriginRef = useRef<{ x: number; y: number; triggered: boolean } | null>(null);
+  const overscrollRef = useRef<{ startY: number; edge: 'top' | 'bottom' | null }>({
+    startY: 0,
+    edge: null
+  });
+  const [pullHint, setPullHint] = useState<'prev' | 'next' | null>(null);
+  const [revealedBlindIds, setRevealedBlindIds] = useState<Set<string>>(new Set());
+
+  useEffect(() => {
+    setRevealedBlindIds(new Set());
+  }, [lesson.id]);
+
+  useEffect(() => {
+    const el = sentenceRefs.current.get(activeSentenceIdx);
+    if (el && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [activeSentenceIdx, lesson.id]);
+
+  const clearHoldTimer = () => {
+    if (holdTimerRef.current) {
+      clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+  };
+
+  const handleTokenPointerDown = (
+    e: PointerEvent,
+    sentenceId: string,
+    token: LessonToken
+  ) => {
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    const targetEl = e.currentTarget as HTMLElement;
+    const rect = targetEl.getBoundingClientRect();
+    pointerOriginRef.current = { x: e.clientX, y: e.clientY, triggered: false };
+
+    clearHoldTimer();
+    holdTimerRef.current = setTimeout(() => {
+      if (pointerOriginRef.current) {
+        pointerOriginRef.current.triggered = true;
+      }
+      if (typeof navigator !== 'undefined' && navigator.vibrate) {
+        try {
+          navigator.vibrate(18);
+        } catch {}
+      }
+      onTokenHoldLookup({
+        lessonId: lesson.id,
+        sentenceId,
+        token,
+        anchorRect: {
+          top: rect.top,
+          left: rect.left,
+          bottom: rect.bottom,
+          width: rect.width
+        }
+      });
+    }, 300);
+  };
+
+  const handleTokenPointerMove = (e: PointerEvent) => {
+    if (!pointerOriginRef.current || !holdTimerRef.current) return;
+    const dx = Math.abs(e.clientX - pointerOriginRef.current.x);
+    const dy = Math.abs(e.clientY - pointerOriginRef.current.y);
+    if (dx > 10 || dy > 10) {
+      clearHoldTimer();
+    }
+  };
+
+  const handleTokenPointerEnd = (e: PointerEvent, sentenceIdx: number) => {
+    clearHoldTimer();
+    const wasTriggered = pointerOriginRef.current?.triggered;
+    pointerOriginRef.current = null;
+    if (wasTriggered) {
+      e.stopPropagation();
+      return;
+    }
+    // Quick tap selects sentence
+    onSelectSentence(sentenceIdx);
+  };
+
+  // Overscroll / Pull-to-Switch handlers
+  const handleContainerPointerDown = (e: PointerEvent) => {
+    const el = containerRef.current;
+    if (!el) return;
+    const atTop = el.scrollTop <= 1;
+    const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 2;
+    overscrollRef.current = {
+      startY: e.clientY,
+      edge: atTop ? 'top' : atBottom ? 'bottom' : null
+    };
+  };
+
+  const handleContainerPointerMove = (e: PointerEvent) => {
+    const { startY, edge } = overscrollRef.current;
+    if (!edge) return;
+    const dy = e.clientY - startY;
+    if (edge === 'top' && dy > 72) {
+      setPullHint('next'); // Swipe Down -> Next Lesson
+    } else if (edge === 'bottom' && dy < -72) {
+      setPullHint('prev'); // Swipe Up -> Previous Lesson
+    } else {
+      setPullHint(null);
+    }
+  };
+
+  const handleContainerPointerUp = () => {
+    if (pullHint === 'next') onSwipeNextLesson();
+    else if (pullHint === 'prev') onSwipePrevLesson();
+    overscrollRef.current.edge = null;
+    setPullHint(null);
+  };
+
+  const toggleRevealBlind = (e: Event, sentenceId: string) => {
+    if (!blindListening) return;
+    e.stopPropagation();
+    setRevealedBlindIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(sentenceId)) next.delete(sentenceId);
+      else next.add(sentenceId);
+      return next;
+    });
+  };
+
+  return (
+    <div
+      ref={containerRef}
+      className="transcript-area"
+      data-testid="transcript-area"
+      onPointerDown={handleContainerPointerDown}
+      onPointerMove={handleContainerPointerMove}
+      onPointerUp={handleContainerPointerUp}
+      onPointerCancel={handleContainerPointerUp}
+    >
+      {pullHint && (
+        <div className={`pull-switch-pill ${pullHint}`}>
+          {pullHint === 'next' ? '↓ Thả để sang bài tiếp theo' : '↑ Thả để lùi bài trước'}
+        </div>
+      )}
+
+      <div className="transcript-list">
+        {lesson.sentences.map((sentence, sIdx) => {
+          const isActive = sIdx === activeSentenceIdx;
+          const tokens = tokenizeSentenceFallback(sentence.en, sentence.tokens);
+          const isViBlurred = blindListening && !revealedBlindIds.has(sentence.id);
+
+          return (
+            <div
+              key={sentence.id}
+              ref={(el) => {
+                if (el) sentenceRefs.current.set(sIdx, el);
+                else sentenceRefs.current.delete(sIdx);
+              }}
+              className={`sentence-block ${isActive ? 'active' : ''}`}
+              data-testid={`sentence-${sentence.id}`}
+              onClick={() => onSelectSentence(sIdx)}
+            >
+              <div className="sentence-en">
+                {tokens.map((tok, tIdx) => {
+                  const isLookedUp =
+                    activeLookup?.sentenceId === sentence.id && activeLookup?.token.text === tok.text;
+                  const isKaraoke = isActive && isPlaying && tIdx === activeKaraokeTokenIdx;
+                  const isSavedWord = savedVocabKeys.has(normalizeWordKey(tok.text));
+
+                  return (
+                    <span
+                      key={`${sentence.id}-t-${tIdx}`}
+                      className={`token-span ${isLookedUp ? 'lookup-active' : ''} ${
+                        isKaraoke ? 'karaoke-active' : ''
+                      } ${isSavedWord ? 'is-saved' : ''}`}
+                      data-testid={`token-${sentence.id}-${tIdx}`}
+                      onPointerDown={(e) => handleTokenPointerDown(e as any, sentence.id, tok)}
+                      onPointerMove={(e) => handleTokenPointerMove(e as any)}
+                      onPointerUp={(e) => handleTokenPointerEnd(e as any, sIdx)}
+                      onPointerCancel={clearHoldTimer}
+                      onContextMenu={(e) => e.preventDefault()}
+                    >
+                      {tok.text}{' '}
+                    </span>
+                  );
+                })}
+              </div>
+
+              <div
+                className={`sentence-vi ${isViBlurred ? 'blind-blurred' : ''}`}
+                onClick={(e) => toggleRevealBlind(e, sentence.id)}
+                title={isViBlurred ? 'Chạm để hé lộ bản dịch' : undefined}
+              >
+                {sentence.vi}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}

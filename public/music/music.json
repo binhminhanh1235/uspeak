@@ -1,0 +1,26 @@
+[
+  {
+    "id": "exodus",
+    "title": "Exodus (Ambient Piano)",
+    "file": "/music/exodus.mp3",
+    "mood": "focus"
+  },
+  {
+    "id": "focus-ambient",
+    "title": "Deep Focus Ambient (Synth)",
+    "file": "synth:ambient",
+    "mood": "focus"
+  },
+  {
+    "id": "lofi-pulse",
+    "title": "Warm Lo-Fi Pulse (Synth)",
+    "file": "synth:lofi",
+    "mood": "calm"
+  },
+  {
+    "id": "calm-drone",
+    "title": "Calm Study Drone (Synth)",
+    "file": "synth:drone",
+    "mood": "steady"
+  }
+]

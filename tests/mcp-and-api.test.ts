@@ -1,0 +1,133 @@
+import { describe, expect, it } from 'vitest';
+import { MCP_TOOLS_MANIFEST, handleApiRequest, handleMcpRequest } from '../functions/_lib/router';
+
+async function callMcp(method: string, params?: any, headers: Record<string, string> = {}, secretEnv = '') {
+  const req = new Request('http://localhost:5173/mcp', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params })
+  });
+  const res = await handleMcpRequest(req, { env: secretEnv ? { MCP_SECRET: secretEnv } : {} });
+  return { status: res.status, json: await res.json() };
+}
+
+describe('uSpeak MCP Server & REST API', () => {
+  it('exposes all 11 MCP tools via tools/list', async () => {
+    const init = await callMcp('initialize');
+    expect(init.status).toBe(200);
+    expect(init.json.result.serverInfo.name).toBe('uspeak-mcp');
+
+    const list = await callMcp('tools/list');
+    expect(list.status).toBe(200);
+    expect(list.json.result.tools).toHaveLength(11);
+    expect(MCP_TOOLS_MANIFEST.map((t) => t.name)).toContain('get_saved_vocabulary');
+    expect(MCP_TOOLS_MANIFEST.map((t) => t.name)).toContain('upload_media');
+  });
+
+  it('creates, reads, updates, and deletes a lesson via MCP', async () => {
+    const specRes = await callMcp('tools/call', { name: 'get_lesson_spec', arguments: {} });
+    const spec = JSON.parse(specRes.json.result.content[0].text);
+    expect(spec.appName).toBe('uSpeak');
+
+    const testLesson = {
+      id: 'mcp-test-lesson-01',
+      title: 'MCP Test Lesson',
+      topic: 'tech',
+      sentences: [
+        {
+          id: 's1',
+          en: 'Agents save structured data cleanly.',
+          vi: 'Agent lưu dữ liệu có cấu trúc thật gọn gàng.',
+          media: null,
+          tokens: [{ text: 'structured data', meaning: 'dữ liệu có cấu trúc', ipa: '/ˈstrʌk.tʃərd ˈdeɪ.tə/' }]
+        }
+      ]
+    };
+
+    const createRes = await callMcp('tools/call', {
+      name: 'create_lesson',
+      arguments: { lesson: testLesson }
+    });
+    const created = JSON.parse(createRes.json.result.content[0].text);
+    expect(created.ok).toBe(true);
+
+    const getRes = await callMcp('tools/call', {
+      name: 'get_lesson',
+      arguments: { id: 'mcp-test-lesson-01' }
+    });
+    const fetched = JSON.parse(getRes.json.result.content[0].text);
+    expect(fetched.lesson.title).toBe('MCP Test Lesson');
+
+    const updateRes = await callMcp('tools/call', {
+      name: 'update_lesson',
+      arguments: { id: 'mcp-test-lesson-01', lesson: { ...testLesson, title: 'MCP Updated Title' } }
+    });
+    const updated = JSON.parse(updateRes.json.result.content[0].text);
+    expect(updated.ok).toBe(true);
+    expect(updated.lesson.version).toBe(2);
+
+    const delRes = await callMcp('tools/call', {
+      name: 'delete_lesson',
+      arguments: { id: 'mcp-test-lesson-01' }
+    });
+    const deleted = JSON.parse(delRes.json.result.content[0].text);
+    expect(deleted.ok).toBe(true);
+  });
+
+  it('supports media upload/fetch and study-state sync for get_saved_vocabulary', async () => {
+    const uploadRes = await callMcp('tools/call', {
+      name: 'upload_media',
+      arguments: {
+        id: 'test-circle-svg',
+        mimeType: 'image/svg+xml',
+        svg: '<svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="8"/></svg>'
+      }
+    });
+    const uploaded = JSON.parse(uploadRes.json.result.content[0].text);
+    expect(uploaded.ok).toBe(true);
+    expect(uploaded.url).toBe('/api/media/test-circle-svg');
+
+    const mediaHttp = await handleApiRequest(new Request('http://localhost:5173/api/media/test-circle-svg'));
+    expect(mediaHttp.status).toBe(200);
+    expect(mediaHttp.headers.get('content-type')).toContain('image/svg+xml');
+
+    const statePut = await handleApiRequest(
+      new Request('http://localhost:5173/api/study-state', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          savedLessonIds: ['lesson-01-building-myself'],
+          vocab: [
+            {
+              id: 'v1',
+              lessonId: 'lesson-01-building-myself',
+              text: 'focused on',
+              meaning: 'tập trung vào',
+              mastered: false,
+              savedAt: '2026-12-13T00:00:00.000Z',
+              reviewCount: 0
+            }
+          ],
+          notesByLesson: {}
+        })
+      })
+    );
+    expect(statePut.status).toBe(200);
+
+    const vocabRes = await callMcp('tools/call', {
+      name: 'get_saved_vocabulary',
+      arguments: { onlyUnmastered: true }
+    });
+    const vocabData = JSON.parse(vocabRes.json.result.content[0].text);
+    expect(vocabData.count).toBe(1);
+    expect(vocabData.vocab[0].text).toBe('focused on');
+  });
+
+  it('enforces MCP_SECRET when configured and allows open access when unset', async () => {
+    const blocked = await callMcp('tools/list', {}, {}, 'top-secret');
+    expect(blocked.status).toBe(401);
+
+    const allowed = await callMcp('tools/list', {}, { 'x-mcp-secret': 'top-secret' }, 'top-secret');
+    expect(allowed.status).toBe(200);
+  });
+});

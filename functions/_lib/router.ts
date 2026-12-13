@@ -1,0 +1,434 @@
+import {
+  batchCreateLessonsInStore,
+  checkSecretAuthorized,
+  createOrUpdateLessonInStore,
+  deleteLessonFromStore,
+  getAllLessonsFromStore,
+  getLessonByIdFromStore,
+  getLessonIndexFromStore,
+  getMediaFromStore,
+  getStudyStateFromStore,
+  getTopicsSummary,
+  resolveEnvConfig,
+  saveMediaToStore,
+  saveStudyStateToStore
+} from './store';
+import { getLessonSpec } from '../../shared/starter-lessons';
+import { validateLesson } from '../../shared/validator';
+
+const CORS_HEADERS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
+  'Access-Control-Allow-Headers':
+    'Content-Type, Authorization, X-MCP-Secret, X-Admin-Secret, X-Gist-Token, X-Gist-Id'
+};
+
+export function jsonResponse(data: unknown, status = 200): Response {
+  return new Response(JSON.stringify(data, null, 2), {
+    status,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      ...CORS_HEADERS
+    }
+  });
+}
+
+export function corsOptionsResponse(): Response {
+  return new Response(null, {
+    status: 204,
+    headers: CORS_HEADERS
+  });
+}
+
+function base64ToUint8Array(base64: string): Uint8Array {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+// ---------------------------------------------------------------------------
+// MCP JSON-RPC 2.0 Zero-Dependency Server (11 Tools)
+// ---------------------------------------------------------------------------
+export const MCP_TOOLS_MANIFEST = [
+  {
+    name: 'get_lesson_spec',
+    description:
+      'Trả về đặc tả cấu trúc bài học uSpeak, các loại diagram (steps/mindmap/compare/cycle), quy tắc tách cụm từ IPA và 1 bài mẫu. Agent nên gọi trước khi tạo bài.',
+    inputSchema: { type: 'object', properties: {} }
+  },
+  {
+    name: 'validate_lesson',
+    description: 'Kiểm tra lesson JSON (errors & warnings) mà không ghi dữ liệu.',
+    inputSchema: {
+      type: 'object',
+      properties: { lesson: { type: 'object', description: 'Lesson JSON object' } },
+      required: ['lesson']
+    }
+  },
+  {
+    name: 'create_lesson',
+    description: 'Validate và lưu một bài học mới vào uSpeak (hỗ trợ diagram/svg/image và collocation tokens).',
+    inputSchema: {
+      type: 'object',
+      properties: { lesson: { type: 'object', description: 'Lesson JSON object' } },
+      required: ['lesson']
+    }
+  },
+  {
+    name: 'batch_create_lessons',
+    description: 'Tạo hoặc cập nhật hàng loạt nhiều bài học cùng lúc.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        lessons: {
+          type: 'array',
+          items: { type: 'object' },
+          description: 'Danh sách các Lesson JSON object'
+        }
+      },
+      required: ['lessons']
+    }
+  },
+  {
+    name: 'update_lesson',
+    description: 'Cập nhật bài học hiện có theo id, tự động tăng version.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Slug id của bài học' },
+        lesson: { type: 'object', description: 'Nội dung bài học mới' }
+      },
+      required: ['id', 'lesson']
+    }
+  },
+  {
+    name: 'get_lesson',
+    description: 'Đọc chi tiết một bài học theo id.',
+    inputSchema: {
+      type: 'object',
+      properties: { id: { type: 'string', description: 'Slug id của bài học' } },
+      required: ['id']
+    }
+  },
+  {
+    name: 'list_lessons',
+    description: 'Lọc danh sách bài học theo topic, tag, level hoặc hasMedia.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        topic: { type: 'string' },
+        tag: { type: 'string' },
+        level: { type: 'string' },
+        hasMedia: { type: 'boolean' }
+      }
+    }
+  },
+  {
+    name: 'delete_lesson',
+    description: 'Xoá một bài học theo id.',
+    inputSchema: {
+      type: 'object',
+      properties: { id: { type: 'string', description: 'Slug id cần xoá' } },
+      required: ['id']
+    }
+  },
+  {
+    name: 'list_topics',
+    description: 'Danh sách các chủ đề hiện có và số lượng bài học mỗi chủ đề.',
+    inputSchema: { type: 'object', properties: {} }
+  },
+  {
+    name: 'upload_media',
+    description: 'Lưu ảnh base64 hoặc SVG sạch lên storage và trả về URL /api/media/{id} để gắn vào câu.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Optional slug id cho media' },
+        mimeType: { type: 'string', description: 'image/png, image/jpeg, image/webp, hoặc image/svg+xml' },
+        dataBase64: { type: 'string', description: 'Chuỗi base64 của ảnh' },
+        svg: { type: 'string', description: 'Mã SVG thô (sẽ được sanitize)' }
+      },
+      required: ['mimeType']
+    }
+  },
+  {
+    name: 'get_saved_vocabulary',
+    description:
+      'Lấy danh sách từ vựng & ghi chú mà người dùng đã lưu trên uSpeak để AI agent tạo bài ôn tập cá nhân hoá.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        onlyUnmastered: { type: 'boolean', description: 'Chỉ lấy từ chưa thuộc' }
+      }
+    }
+  }
+];
+
+async function executeMcpTool(name: string, args: any = {}, context: any = {}) {
+  switch (name) {
+    case 'get_lesson_spec':
+      return { data: getLessonSpec() };
+    case 'validate_lesson': {
+      const all = await getAllLessonsFromStore(context);
+      const existingIds = new Set(all.map((l) => l.id));
+      const res = validateLesson(args.lesson, existingIds, false);
+      return { isError: !res.valid, data: res };
+    }
+    case 'create_lesson': {
+      const res = await createOrUpdateLessonInStore(args.lesson, false, context);
+      return { isError: !res.ok, data: res };
+    }
+    case 'batch_create_lessons': {
+      const res = await batchCreateLessonsInStore(args.lessons, context);
+      return { isError: !res.ok, data: res };
+    }
+    case 'update_lesson': {
+      const targetId = args.id || args.lesson?.id;
+      const payload = { ...(args.lesson || {}), id: targetId };
+      const res = await createOrUpdateLessonInStore(payload, true, context);
+      return { isError: !res.ok, data: res };
+    }
+    case 'get_lesson': {
+      const lesson = await getLessonByIdFromStore(args.id, context);
+      if (!lesson) return { isError: true, data: { error: `Không tìm thấy bài học "${args.id}"` } };
+      return { data: { lesson } };
+    }
+    case 'list_lessons': {
+      const lessons = await getLessonIndexFromStore(args, context);
+      return { data: { count: lessons.length, lessons } };
+    }
+    case 'delete_lesson': {
+      const res = await deleteLessonFromStore(args.id, context);
+      return { isError: !res.ok, data: res };
+    }
+    case 'list_topics': {
+      const topics = await getTopicsSummary(context);
+      return { data: { topics } };
+    }
+    case 'upload_media': {
+      const res = await saveMediaToStore(args, context);
+      return { isError: !res.ok, data: res };
+    }
+    case 'get_saved_vocabulary': {
+      const state = await getStudyStateFromStore(context);
+      const vocab = args.onlyUnmastered ? state.vocab.filter((v) => !v.mastered) : state.vocab;
+      return {
+        data: {
+          count: vocab.length,
+          savedLessonIds: state.savedLessonIds,
+          vocab,
+          notesByLesson: state.notesByLesson
+        }
+      };
+    }
+    default:
+      return { isError: true, data: { error: `Unknown MCP tool: ${name}` } };
+  }
+}
+
+export async function handleMcpRequest(
+  request: Request,
+  context: any = {},
+  routeSecret = ''
+): Promise<Response> {
+  if (request.method === 'OPTIONS') return corsOptionsResponse();
+
+  if (!checkSecretAuthorized({ ...context, request }, routeSecret)) {
+    return jsonResponse({ error: 'Unauthorized MCP secret' }, 401);
+  }
+
+  if (request.method === 'GET') {
+    return jsonResponse({
+      name: 'uspeak-mcp',
+      version: '1.0.0',
+      transport: 'HTTP JSON-RPC 2.0 (Stateless)',
+      tools: MCP_TOOLS_MANIFEST.map((t) => t.name)
+    });
+  }
+
+  try {
+    const body: any = await request.json();
+    if (!body || typeof body !== 'object') {
+      return jsonResponse({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }, 400);
+    }
+
+    const { id, method, params } = body;
+
+    switch (method) {
+      case 'initialize':
+        return jsonResponse({
+          jsonrpc: '2.0',
+          id,
+          result: {
+            protocolVersion: '2024-11-05',
+            capabilities: { tools: {} },
+            serverInfo: { name: 'uspeak-mcp', version: '1.0.0' }
+          }
+        });
+      case 'notifications/initialized':
+        return new Response(null, { status: 204, headers: CORS_HEADERS });
+      case 'ping':
+        return jsonResponse({ jsonrpc: '2.0', id, result: {} });
+      case 'tools/list':
+        return jsonResponse({
+          jsonrpc: '2.0',
+          id,
+          result: { tools: MCP_TOOLS_MANIFEST }
+        });
+      case 'tools/call': {
+        const toolName = params?.name;
+        const toolArgs = params?.arguments || {};
+        const { isError, data } = await executeMcpTool(toolName, toolArgs, { ...context, request });
+        return jsonResponse({
+          jsonrpc: '2.0',
+          id,
+          result: {
+            content: [{ type: 'text', text: JSON.stringify(data, null, 2) }],
+            isError: Boolean(isError)
+          }
+        });
+      }
+      default:
+        return jsonResponse({
+          jsonrpc: '2.0',
+          id,
+          error: { code: -32601, message: `Method not found: ${method}` }
+        });
+    }
+  } catch (err: any) {
+    return jsonResponse(
+      { jsonrpc: '2.0', id: null, error: { code: -32603, message: err?.message || 'Internal error' } },
+      500
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// REST API Router (/api/*)
+// ---------------------------------------------------------------------------
+export async function handleApiRequest(request: Request, context: any = {}): Promise<Response> {
+  if (request.method === 'OPTIONS') return corsOptionsResponse();
+
+  const url = new URL(request.url);
+  const pathname = url.pathname.replace(/\/+$/, '') || '/';
+  const method = request.method.toUpperCase();
+  const ctx = { ...context, request };
+
+  if (pathname === '/api/health' && method === 'GET') {
+    const cfg = resolveEnvConfig(ctx);
+    return jsonResponse({
+      ok: true,
+      app: 'uspeak',
+      mcpProtected: Boolean(cfg.mcpSecret),
+      hasGistSync: cfg.hasGist,
+      timestamp: new Date().toISOString()
+    });
+  }
+
+  if (pathname === '/api/topics' && method === 'GET') {
+    const topics = await getTopicsSummary(ctx);
+    return jsonResponse({ topics });
+  }
+
+  if (pathname === '/api/lessons') {
+    if (method === 'GET') {
+      const full = url.searchParams.get('full') === '1';
+      if (full) {
+        const lessons = await getAllLessonsFromStore(ctx);
+        return jsonResponse({ count: lessons.length, lessons });
+      }
+      const topic = url.searchParams.get('topic') || undefined;
+      const tag = url.searchParams.get('tag') || undefined;
+      const level = url.searchParams.get('level') || undefined;
+      const hasMediaParam = url.searchParams.get('hasMedia');
+      const hasMedia = hasMediaParam === null ? undefined : hasMediaParam === 'true';
+      const lessons = await getLessonIndexFromStore({ topic, tag, level, hasMedia }, ctx);
+      return jsonResponse({ count: lessons.length, lessons });
+    }
+
+    if (method === 'POST') {
+      if (!checkSecretAuthorized(ctx)) {
+        return jsonResponse({ error: 'Unauthorized' }, 401);
+      }
+      const body: any = await request.json();
+      if (Array.isArray(body?.lessons)) {
+        const res = await batchCreateLessonsInStore(body.lessons, ctx);
+        return jsonResponse(res, res.ok ? 200 : 400);
+      }
+      const res = await createOrUpdateLessonInStore(body?.lesson || body, false, ctx);
+      return jsonResponse(res, res.ok ? 201 : 400);
+    }
+  }
+
+  if (pathname.startsWith('/api/lessons/')) {
+    const id = decodeURIComponent(pathname.slice('/api/lessons/'.length));
+    if (method === 'GET') {
+      const lesson = await getLessonByIdFromStore(id, ctx);
+      if (!lesson) return jsonResponse({ error: 'Lesson not found' }, 404);
+      return jsonResponse({ lesson });
+    }
+    if (method === 'PUT') {
+      if (!checkSecretAuthorized(ctx)) return jsonResponse({ error: 'Unauthorized' }, 401);
+      const body: any = await request.json();
+      const payload = { ...(body?.lesson || body), id };
+      const res = await createOrUpdateLessonInStore(payload, true, ctx);
+      return jsonResponse(res, res.ok ? 200 : 400);
+    }
+    if (method === 'DELETE') {
+      if (!checkSecretAuthorized(ctx)) return jsonResponse({ error: 'Unauthorized' }, 401);
+      const res = await deleteLessonFromStore(id, ctx);
+      return jsonResponse(res, res.ok ? 200 : 404);
+    }
+  }
+
+  if (pathname === '/api/media' && method === 'POST') {
+    if (!checkSecretAuthorized(ctx)) return jsonResponse({ error: 'Unauthorized' }, 401);
+    const body: any = await request.json();
+    const res = await saveMediaToStore(body, ctx);
+    return jsonResponse(res, res.ok ? 201 : 400);
+  }
+
+  if (pathname.startsWith('/api/media/')) {
+    const id = decodeURIComponent(pathname.slice('/api/media/'.length));
+    if (method === 'GET') {
+      const media = await getMediaFromStore(id, ctx);
+      if (!media) return jsonResponse({ error: 'Media not found' }, 404);
+      if (media.svg) {
+        return new Response(media.svg, {
+          status: 200,
+          headers: {
+            'Content-Type': 'image/svg+xml; charset=utf-8',
+            'Cache-Control': 'public, max-age=31536000, immutable',
+            ...CORS_HEADERS
+          }
+        });
+      }
+      const bytes = base64ToUint8Array(media.dataBase64 || '');
+      return new Response(bytes.buffer as ArrayBuffer, {
+        status: 200,
+        headers: {
+          'Content-Type': media.mimeType || 'image/png',
+          'Cache-Control': 'public, max-age=31536000, immutable',
+          ...CORS_HEADERS
+        }
+      });
+    }
+  }
+
+  if (pathname === '/api/study-state') {
+    if (method === 'GET') {
+      const state = await getStudyStateFromStore(ctx);
+      return jsonResponse({ state });
+    }
+    if (method === 'PUT') {
+      const body: any = await request.json();
+      const res = await saveStudyStateToStore(body?.state || body, ctx);
+      return jsonResponse(res);
+    }
+  }
+
+  return jsonResponse({ error: 'Not Found', path: pathname }, 404);
+}
