@@ -10,7 +10,25 @@ import {
 } from '../../shared/schema';
 import { STARTER_LESSONS } from '../../shared/starter-lessons';
 import { isCoreTopic, mergeTopicsWithLessons, validateTopicInput } from '../../shared/topics';
-import { sanitizeSvg, validateLesson } from '../../shared/validator';
+import { findSvgThreats, sanitizeSvg, validateLesson } from '../../shared/validator';
+
+const ALLOWED_MEDIA_MIMES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+  'image/svg+xml'
+]);
+
+let storeLock: Promise<void> = Promise.resolve();
+function withStoreLock<T>(fn: () => Promise<T>): Promise<T> {
+  const next = storeLock.then(fn, fn);
+  storeLock = next.then(
+    () => undefined,
+    () => undefined
+  );
+  return next;
+}
 
 export interface StoredMedia {
   id: string;
@@ -224,7 +242,7 @@ async function gistSaveAll(token: string, gistId: string, lessons: Lesson[]): Pr
 // ---------------------------------------------------------------------------
 // Unified Store Operations (Blob -> Gist -> Memory)
 // ---------------------------------------------------------------------------
-export async function getAllLessonsFromStore(context: any = {}): Promise<Lesson[]> {
+async function loadAllLessonsUnlocked(context: any = {}): Promise<Lesson[]> {
   const blobDeleted = await blobGetJson<string[]>('deleted_lesson_ids.json', context);
   if (Array.isArray(blobDeleted)) {
     memoryDeletedLessonIds.clear();
@@ -287,6 +305,10 @@ export async function getAllLessonsFromStore(context: any = {}): Promise<Lesson[
     return tb - ta;
   });
   return list;
+}
+
+export async function getAllLessonsFromStore(context: any = {}): Promise<Lesson[]> {
+  return withStoreLock(() => loadAllLessonsUnlocked(context));
 }
 
 export async function getLessonIndexFromStore(
@@ -369,7 +391,8 @@ export async function createOrUpdateLessonInStore(
   isUpdate = false,
   context: any = {}
 ) {
-  const all = await getAllLessonsFromStore(context);
+  return withStoreLock(async () => {
+    const all = await loadAllLessonsUnlocked(context);
   const existingIds = new Set(all.map((l) => l.id));
 
   const validation = validateLesson(lessonInput, existingIds, isUpdate);
@@ -429,26 +452,28 @@ export async function createOrUpdateLessonInStore(
     });
   }
 
-  return {
-    ok: true,
-    lesson: finalLesson,
-    indexEntry: toLessonIndexEntry(finalLesson),
-    warnings,
-    targets,
-    isPersistent
-  };
+    return {
+      ok: true,
+      lesson: finalLesson,
+      indexEntry: toLessonIndexEntry(finalLesson),
+      warnings,
+      targets,
+      isPersistent
+    };
+  });
 }
 
 export async function batchCreateLessonsInStore(lessonsInput: Lesson[], context: any = {}) {
-  if (!Array.isArray(lessonsInput) || lessonsInput.length === 0) {
-    return {
-      ok: false,
-      errors: [{ code: 'EMPTY_BATCH', field: 'lessons', message: 'Cần ít nhất 1 bài học trong mảng lessons.' }],
-      created: []
-    };
-  }
+  return withStoreLock(async () => {
+    if (!Array.isArray(lessonsInput) || lessonsInput.length === 0) {
+      return {
+        ok: false,
+        errors: [{ code: 'EMPTY_BATCH', field: 'lessons', message: 'Cần ít nhất 1 bài học trong mảng lessons.' }],
+        created: []
+      };
+    }
 
-  const all = await getAllLessonsFromStore(context);
+    const all = await loadAllLessonsUnlocked(context);
   const existingIds = new Set(all.map((l) => l.id));
   const created: LessonIndexEntry[] = [];
   const errors: any[] = [];
@@ -479,34 +504,39 @@ export async function batchCreateLessonsInStore(lessonsInput: Lesson[], context:
   const allCurrent = Array.from(memoryLessons.values());
   const { targets, isPersistent } = await persistLessonsCollection(allCurrent, undefined, context);
 
-  return {
-    ok: errors.length === 0,
-    createdCount: created.length,
-    errorCount: errors.length,
-    created,
-    errors,
-    targets,
-    isPersistent
-  };
+    return {
+      ok: errors.length === 0,
+      createdCount: created.length,
+      errorCount: errors.length,
+      created,
+      errors,
+      targets,
+      isPersistent
+    };
+  });
 }
 
 export async function deleteLessonFromStore(id: string, context: any = {}) {
-  await getAllLessonsFromStore(context);
-  const existed = memoryLessons.delete(id);
-  if (existed) {
-    memoryDeletedLessonIds.add(id);
-  }
-  const allCurrent = Array.from(memoryLessons.values());
+  return withStoreLock(async () => {
+    await loadAllLessonsUnlocked(context);
+    const existed = memoryLessons.delete(id);
+    if (existed) {
+      memoryDeletedLessonIds.add(id);
+    }
+    const allCurrent = Array.from(memoryLessons.values());
 
-  await blobDeleteKey(`lessons/${id}.json`, context);
-  await persistLessonsCollection(allCurrent, undefined, context);
+    await blobDeleteKey(`lessons/${id}.json`, context);
+    await persistLessonsCollection(allCurrent, undefined, context);
 
-  return { ok: existed, id };
+    return { ok: existed, id };
+  });
 }
 
 export async function getTopicsFromStore(context: any = {}): Promise<TopicSummary[]> {
-  const all = await getAllLessonsFromStore(context);
-  return mergeTopicsWithLessons(Array.from(memoryTopics.values()), all);
+  return withStoreLock(async () => {
+    const all = await loadAllLessonsUnlocked(context);
+    return mergeTopicsWithLessons(Array.from(memoryTopics.values()), all);
+  });
 }
 
 export async function getTopicsSummary(context: any = {}): Promise<TopicSummary[]> {
@@ -514,23 +544,25 @@ export async function getTopicsSummary(context: any = {}): Promise<TopicSummary[
 }
 
 export async function upsertTopicInStore(topicInput: unknown, context: any = {}) {
-  const validation = validateTopicInput(topicInput);
-  if (!validation.valid || !validation.topic) {
-    return { ok: false, errors: validation.errors };
-  }
+  return withStoreLock(async () => {
+    const validation = validateTopicInput(topicInput);
+    if (!validation.valid || !validation.topic) {
+      return { ok: false, errors: validation.errors };
+    }
 
-  await getAllLessonsFromStore(context);
-  memoryTopics.set(validation.topic.slug, validation.topic);
-  const { targets, isPersistent } = await persistTopicsCollection(context);
-  const topics = await getTopicsFromStore(context);
+    const all = await loadAllLessonsUnlocked(context);
+    memoryTopics.set(validation.topic.slug, validation.topic);
+    const { targets, isPersistent } = await persistTopicsCollection(context);
+    const topics = mergeTopicsWithLessons(Array.from(memoryTopics.values()), all);
 
-  return {
-    ok: true,
-    topic: validation.topic,
-    topics,
-    targets,
-    isPersistent
-  };
+    return {
+      ok: true,
+      topic: validation.topic,
+      topics,
+      targets,
+      isPersistent
+    };
+  });
 }
 
 export async function deleteTopicFromStore(
@@ -538,55 +570,60 @@ export async function deleteTopicFromStore(
   reassignTo = DEFAULT_FALLBACK_TOPIC,
   context: any = {}
 ) {
-  const cleanSlug = (slug || '').trim().toLowerCase();
-  if (!cleanSlug) {
-    return { ok: false, error: 'Thiếu slug chủ đề cần xoá.' };
-  }
-  if (isCoreTopic(cleanSlug)) {
-    return {
-      ok: false,
-      error: 'Không thể xoá chủ đề gốc mặc định (chỉ có thể chỉnh sửa tên/emoji/mô tả).'
-    };
-  }
-
-  await getAllLessonsFromStore(context);
-  const targetSlug =
-    reassignTo && reassignTo.trim() && reassignTo.trim().toLowerCase() !== cleanSlug
-      ? reassignTo.trim().toLowerCase()
-      : cleanSlug === DEFAULT_FALLBACK_TOPIC
-        ? 'ted'
-        : DEFAULT_FALLBACK_TOPIC;
-
-  const now = new Date().toISOString();
-  let reassignedCount = 0;
-  for (const [id, lesson] of memoryLessons.entries()) {
-    if (lesson.topic === cleanSlug) {
-      memoryLessons.set(id, {
-        ...lesson,
-        topic: targetSlug,
-        version: (lesson.version || 1) + 1,
-        updatedAt: now
-      });
-      reassignedCount += 1;
+  return withStoreLock(async () => {
+    const cleanSlug = (slug || '').trim().toLowerCase();
+    if (!cleanSlug) {
+      return { ok: false, error: 'Thiếu slug chủ đề cần xoá.' };
     }
-  }
+    if (isCoreTopic(cleanSlug)) {
+      return {
+        ok: false,
+        error: 'Không thể xoá chủ đề gốc mặc định (chỉ có thể chỉnh sửa tên/emoji/mô tả).'
+      };
+    }
 
-  const existed = memoryTopics.delete(cleanSlug);
-  if (reassignedCount > 0) {
-    await persistLessonsCollection(Array.from(memoryLessons.values()), undefined, context);
-  }
-  const { targets, isPersistent } = await persistTopicsCollection(context);
-  const topics = await getTopicsFromStore(context);
+    await loadAllLessonsUnlocked(context);
+    const targetSlug =
+      reassignTo && reassignTo.trim() && reassignTo.trim().toLowerCase() !== cleanSlug
+        ? reassignTo.trim().toLowerCase()
+        : cleanSlug === DEFAULT_FALLBACK_TOPIC
+          ? 'ted'
+          : DEFAULT_FALLBACK_TOPIC;
 
-  return {
-    ok: existed || reassignedCount > 0,
-    deletedSlug: cleanSlug,
-    reassignedTo: targetSlug,
-    reassignedCount,
-    topics,
-    targets,
-    isPersistent
-  };
+    const now = new Date().toISOString();
+    let reassignedCount = 0;
+    for (const [id, lesson] of memoryLessons.entries()) {
+      if (lesson.topic === cleanSlug) {
+        memoryLessons.set(id, {
+          ...lesson,
+          topic: targetSlug,
+          version: (lesson.version || 1) + 1,
+          updatedAt: now
+        });
+        reassignedCount += 1;
+      }
+    }
+
+    const existed = memoryTopics.delete(cleanSlug);
+    if (reassignedCount > 0) {
+      await persistLessonsCollection(Array.from(memoryLessons.values()), undefined, context);
+    }
+    const { targets, isPersistent } = await persistTopicsCollection(context);
+    const topics = mergeTopicsWithLessons(
+      Array.from(memoryTopics.values()),
+      Array.from(memoryLessons.values())
+    );
+
+    return {
+      ok: existed || reassignedCount > 0,
+      deletedSlug: cleanSlug,
+      reassignedTo: targetSlug,
+      reassignedCount,
+      topics,
+      targets,
+      isPersistent
+    };
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -600,14 +637,39 @@ export async function saveMediaToStore(
     .toLowerCase()
     .replace(/[^a-z0-9-_]/g, '-');
 
-  const mimeType = (input.mimeType || 'image/png').toLowerCase();
-  const isSvg = mimeType.includes('svg') || Boolean(input.svg);
+  const mimeType = (input.mimeType || 'image/png').toLowerCase().split(';')[0].trim();
+  const isSvg = mimeType === 'image/svg+xml' || Boolean(input.svg);
+
+  if (!isSvg && !ALLOWED_MEDIA_MIMES.has(mimeType)) {
+    return {
+      ok: false,
+      error: 'UNSUPPORTED_MIME',
+      message: 'mimeType must be one of: image/png, image/jpeg, image/webp, image/gif, image/svg+xml'
+    };
+  }
 
   let record: StoredMedia;
   if (isSvg) {
-    const cleanSvg = sanitizeSvg(input.svg || '');
+    let rawSvg = input.svg || '';
+    if (!rawSvg && input.dataBase64) {
+      const rawB64 = input.dataBase64.replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, '');
+      try {
+        rawSvg = atob(rawB64);
+      } catch {
+        return { ok: false, error: 'INVALID_BASE64', message: 'Chuỗi base64 SVG không hợp lệ.' };
+      }
+    }
+    const threats = findSvgThreats(rawSvg);
+    if (threats.length > 0) {
+      return {
+        ok: false,
+        error: 'UNSAFE_SVG',
+        message: `SVG chứa thành phần không an toàn: ${threats.join(', ')}.`
+      };
+    }
+    const cleanSvg = sanitizeSvg(rawSvg);
     if (!cleanSvg.toLowerCase().includes('<svg')) {
-      return { ok: false, error: 'SVG không hợp lệ.' };
+      return { ok: false, error: 'INVALID_SVG', message: 'SVG không hợp lệ.' };
     }
     record = {
       id,
@@ -666,13 +728,15 @@ export async function getStudyStateFromStore(context: any = {}): Promise<StudySt
 }
 
 export async function saveStudyStateToStore(state: StudyState, context: any = {}): Promise<{ ok: boolean; state: StudyState }> {
-  const normalized: StudyState = {
-    savedLessonIds: Array.isArray(state.savedLessonIds) ? state.savedLessonIds : [],
-    vocab: Array.isArray(state.vocab) ? state.vocab : [],
-    notesByLesson: state.notesByLesson && typeof state.notesByLesson === 'object' ? state.notesByLesson : {},
-    updatedAt: state.updatedAt || new Date().toISOString()
-  };
-  memoryStudyState = normalized;
-  await blobSetJson('study_state.json', normalized, context);
-  return { ok: true, state: normalized };
+  return withStoreLock(async () => {
+    const normalized: StudyState = {
+      savedLessonIds: Array.isArray(state.savedLessonIds) ? state.savedLessonIds : [],
+      vocab: Array.isArray(state.vocab) ? state.vocab : [],
+      notesByLesson: state.notesByLesson && typeof state.notesByLesson === 'object' ? state.notesByLesson : {},
+      updatedAt: state.updatedAt || new Date().toISOString()
+    };
+    memoryStudyState = normalized;
+    await blobSetJson('study_state.json', normalized, context);
+    return { ok: true, state: normalized };
+  });
 }
