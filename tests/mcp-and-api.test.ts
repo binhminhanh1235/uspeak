@@ -198,4 +198,34 @@ describe('uSpeak MCP Server & REST API', () => {
     const json = await res.json();
     expect(json.error?.code).toBe(-32700);
   });
+
+  it('handles MCP notifications, missing tool name, invalid REST JSON, and invalid base64 media', async () => {
+    const notifRes = await handleMcpRequest(
+      new Request('http://localhost:5173/mcp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled' })
+      })
+    );
+    expect(notifRes.status).toBe(204);
+
+    const missingTool = await callMcp('tools/call', { arguments: {} });
+    expect(missingTool.status).toBe(400);
+    expect(missingTool.json.error?.code).toBe(-32602);
+
+    const badApi = await handleApiRequest(
+      new Request('http://localhost:5173/api/lessons', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{invalid'
+      })
+    );
+    expect(badApi.status).toBe(400);
+
+    const badMedia = await callMcp('tools/call', {
+      name: 'upload_media',
+      arguments: { id: 'bad-b64', mimeType: 'image/png', dataBase64: '!!!not-base64!!!' }
+    });
+    expect(badMedia.json.result.isError).toBe(true);
+  });
 });

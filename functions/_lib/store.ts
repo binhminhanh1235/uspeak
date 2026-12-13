@@ -227,6 +227,7 @@ async function gistSaveAll(token: string, gistId: string, lessons: Lesson[]): Pr
 export async function getAllLessonsFromStore(context: any = {}): Promise<Lesson[]> {
   const blobDeleted = await blobGetJson<string[]>('deleted_lesson_ids.json', context);
   if (Array.isArray(blobDeleted)) {
+    memoryDeletedLessonIds.clear();
     for (const id of blobDeleted) {
       if (typeof id === 'string') memoryDeletedLessonIds.add(id);
     }
@@ -256,6 +257,7 @@ export async function getAllLessonsFromStore(context: any = {}): Promise<Lesson[
 
   const blobTopics = await blobGetJson<TopicInfo[]>('topics.json', context);
   if (Array.isArray(blobTopics)) {
+    memoryTopics.clear();
     for (const t of blobTopics) {
       if (t?.slug) memoryTopics.set(t.slug, t);
     }
@@ -614,9 +616,14 @@ export async function saveMediaToStore(
       createdAt: new Date().toISOString()
     };
   } else {
-    const raw = (input.dataBase64 || '').replace(/^data:[^;]+;base64,/, '');
+    const raw = (input.dataBase64 || '').replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, '');
     if (!raw || raw.length > 2_800_000) {
       return { ok: false, error: 'Ảnh base64 trống hoặc vượt quá giới hạn 2MB.' };
+    }
+    try {
+      atob(raw);
+    } catch {
+      return { ok: false, error: 'Chuỗi base64 không hợp lệ.' };
     }
     record = {
       id,

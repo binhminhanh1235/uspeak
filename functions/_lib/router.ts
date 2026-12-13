@@ -52,6 +52,16 @@ function base64ToUint8Array(base64: string): Uint8Array {
   return bytes;
 }
 
+async function parseJsonBody(request: Request): Promise<{ ok: true; data: any } | { ok: false }> {
+  try {
+    const data = await request.json();
+    if (!data || typeof data !== 'object') return { ok: false };
+    return { ok: true, data };
+  } catch {
+    return { ok: false };
+  }
+}
+
 // ---------------------------------------------------------------------------
 // MCP JSON-RPC 2.0 Zero-Dependency Server (13 Tools)
 // ---------------------------------------------------------------------------
@@ -305,6 +315,10 @@ export async function handleMcpRequest(
 
     const { id, method, params } = body;
 
+    if (typeof method === 'string' && method.startsWith('notifications/')) {
+      return new Response(null, { status: 204, headers: CORS_HEADERS });
+    }
+
     switch (method) {
       case 'initialize':
         return jsonResponse({
@@ -316,8 +330,6 @@ export async function handleMcpRequest(
             serverInfo: { name: 'uspeak-mcp', version: '1.0.0' }
           }
         });
-      case 'notifications/initialized':
-        return new Response(null, { status: 204, headers: CORS_HEADERS });
       case 'ping':
         return jsonResponse({ jsonrpc: '2.0', id, result: {} });
       case 'tools/list':
@@ -328,6 +340,12 @@ export async function handleMcpRequest(
         });
       case 'tools/call': {
         const toolName = params?.name;
+        if (typeof toolName !== 'string' || !toolName.trim()) {
+          return jsonResponse(
+            { jsonrpc: '2.0', id: id ?? null, error: { code: -32602, message: 'Invalid params: missing tool name' } },
+            400
+          );
+        }
         const toolArgs = params?.arguments || {};
         const { isError, data } = await executeMcpTool(toolName, toolArgs, { ...context, request });
         return jsonResponse({
@@ -383,8 +401,9 @@ export async function handleApiRequest(request: Request, context: any = {}): Pro
     }
     if (method === 'POST') {
       if (!checkSecretAuthorized(ctx)) return jsonResponse({ error: 'Unauthorized' }, 401);
-      const body: any = await request.json();
-      const res = await upsertTopicInStore(body?.topic || body, ctx);
+      const parsed = await parseJsonBody(request);
+      if (!parsed.ok) return jsonResponse({ error: 'Invalid JSON body' }, 400);
+      const res = await upsertTopicInStore(parsed.data?.topic || parsed.data, ctx);
       return jsonResponse(res, res.ok ? 201 : 400);
     }
   }
@@ -393,8 +412,9 @@ export async function handleApiRequest(request: Request, context: any = {}): Pro
     const slug = decodeURIComponent(pathname.slice('/api/topics/'.length));
     if (method === 'PUT') {
       if (!checkSecretAuthorized(ctx)) return jsonResponse({ error: 'Unauthorized' }, 401);
-      const body: any = await request.json();
-      const res = await upsertTopicInStore({ ...(body?.topic || body), slug }, ctx);
+      const parsed = await parseJsonBody(request);
+      if (!parsed.ok) return jsonResponse({ error: 'Invalid JSON body' }, 400);
+      const res = await upsertTopicInStore({ ...(parsed.data?.topic || parsed.data), slug }, ctx);
       return jsonResponse(res, res.ok ? 200 : 400);
     }
     if (method === 'DELETE') {
@@ -431,7 +451,9 @@ export async function handleApiRequest(request: Request, context: any = {}): Pro
       if (!checkSecretAuthorized(ctx)) {
         return jsonResponse({ error: 'Unauthorized' }, 401);
       }
-      const body: any = await request.json();
+      const parsed = await parseJsonBody(request);
+      if (!parsed.ok) return jsonResponse({ error: 'Invalid JSON body' }, 400);
+      const body = parsed.data;
       if (Array.isArray(body?.lessons)) {
         const res = await batchCreateLessonsInStore(body.lessons, ctx);
         return jsonResponse(res, res.ok ? 200 : 400);
@@ -450,8 +472,9 @@ export async function handleApiRequest(request: Request, context: any = {}): Pro
     }
     if (method === 'PUT') {
       if (!checkSecretAuthorized(ctx)) return jsonResponse({ error: 'Unauthorized' }, 401);
-      const body: any = await request.json();
-      const payload = { ...(body?.lesson || body), id };
+      const parsed = await parseJsonBody(request);
+      if (!parsed.ok) return jsonResponse({ error: 'Invalid JSON body' }, 400);
+      const payload = { ...(parsed.data?.lesson || parsed.data), id };
       const res = await createOrUpdateLessonInStore(payload, true, ctx);
       return jsonResponse(res, res.ok ? 200 : 400);
     }
@@ -464,8 +487,9 @@ export async function handleApiRequest(request: Request, context: any = {}): Pro
 
   if (pathname === '/api/media' && method === 'POST') {
     if (!checkSecretAuthorized(ctx)) return jsonResponse({ error: 'Unauthorized' }, 401);
-    const body: any = await request.json();
-    const res = await saveMediaToStore(body, ctx);
+    const parsed = await parseJsonBody(request);
+    if (!parsed.ok) return jsonResponse({ error: 'Invalid JSON body' }, 400);
+    const res = await saveMediaToStore(parsed.data, ctx);
     return jsonResponse(res, res.ok ? 201 : 400);
   }
 
@@ -502,8 +526,9 @@ export async function handleApiRequest(request: Request, context: any = {}): Pro
       return jsonResponse({ state });
     }
     if (method === 'PUT') {
-      const body: any = await request.json();
-      const res = await saveStudyStateToStore(body?.state || body, ctx);
+      const parsed = await parseJsonBody(request);
+      if (!parsed.ok) return jsonResponse({ error: 'Invalid JSON body' }, 400);
+      const res = await saveStudyStateToStore(parsed.data?.state || parsed.data, ctx);
       return jsonResponse(res);
     }
   }
