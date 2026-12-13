@@ -11,6 +11,7 @@ interface BottomControlBarProps {
   voices: SpeechSynthesisVoice[];
   loopSentence: boolean;
   blindListening: boolean;
+  autoNextLesson: boolean;
   shadowingMode: boolean;
   shadowingGapMsLeft: number;
   shadowingGapTotalMs: number;
@@ -28,6 +29,7 @@ interface BottomControlBarProps {
   onChangeVoice: (voiceURI: string) => void;
   onToggleLoop: () => void;
   onToggleBlind: () => void;
+  onToggleAutoNext: () => void;
   onToggleShadowing: () => void;
   onToggleRecordClip: () => void;
   onPlayRecordedClip: () => void;
@@ -48,6 +50,7 @@ export function BottomControlBar({
   voices,
   loopSentence,
   blindListening,
+  autoNextLesson,
   shadowingMode,
   shadowingGapMsLeft,
   shadowingGapTotalMs,
@@ -65,6 +68,7 @@ export function BottomControlBar({
   onChangeVoice,
   onToggleLoop,
   onToggleBlind,
+  onToggleAutoNext,
   onToggleShadowing,
   onToggleRecordClip,
   onPlayRecordedClip,
@@ -171,6 +175,15 @@ export function BottomControlBar({
               onClick={onToggleBlind}
             >
               👁️ Nghe mờ dịch
+            </button>
+            <button
+              type="button"
+              className={`mini-toggle-btn full-span ${autoNextLesson ? 'active' : ''}`}
+              onClick={onToggleAutoNext}
+              aria-pressed={autoNextLesson}
+              data-testid="auto-next-toggle-btn"
+            >
+              ⏭️ Tự động next bài: {autoNextLesson ? 'BẬT' : 'TẮT'}
             </button>
           </div>
 

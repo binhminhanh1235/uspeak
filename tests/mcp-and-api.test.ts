@@ -12,16 +12,18 @@ async function callMcp(method: string, params?: any, headers: Record<string, str
 }
 
 describe('uSpeak MCP Server & REST API', () => {
-  it('exposes all 11 MCP tools via tools/list', async () => {
+  it('exposes all 13 MCP tools via tools/list', async () => {
     const init = await callMcp('initialize');
     expect(init.status).toBe(200);
     expect(init.json.result.serverInfo.name).toBe('uspeak-mcp');
 
     const list = await callMcp('tools/list');
     expect(list.status).toBe(200);
-    expect(list.json.result.tools).toHaveLength(11);
+    expect(list.json.result.tools).toHaveLength(13);
     expect(MCP_TOOLS_MANIFEST.map((t) => t.name)).toContain('get_saved_vocabulary');
     expect(MCP_TOOLS_MANIFEST.map((t) => t.name)).toContain('upload_media');
+    expect(MCP_TOOLS_MANIFEST.map((t) => t.name)).toContain('upsert_topic');
+    expect(MCP_TOOLS_MANIFEST.map((t) => t.name)).toContain('delete_topic');
   });
 
   it('creates, reads, updates, and deletes a lesson via MCP', async () => {
@@ -130,5 +132,58 @@ describe('uSpeak MCP Server & REST API', () => {
 
     const allowed = await callMcp('tools/list', {}, { 'x-mcp-secret': 'top-secret' }, 'top-secret');
     expect(allowed.status).toBe(200);
+  });
+
+  it('supports topic CRUD via REST API and MCP with lesson reassignment on delete', async () => {
+    const createTopic = await handleApiRequest(
+      new Request('http://localhost:5173/api/topics', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: 'Podcast Club', emoji: '🎧', description: 'Daily podcasts' })
+      })
+    );
+    expect(createTopic.status).toBe(201);
+    const createdTopicJson = await createTopic.json();
+    expect(createdTopicJson.topic.slug).toBe('podcast-club');
+
+    const createLesson = await callMcp('tools/call', {
+      name: 'create_lesson',
+      arguments: {
+        lesson: {
+          id: 'topic-reassign-test-01',
+          title: 'Topic Reassign Lesson',
+          topic: 'podcast-club',
+          sentences: [{ id: 's1', en: 'Hello podcast.', vi: 'Xin chào podcast.', media: null }]
+        }
+      }
+    });
+    expect(JSON.parse(createLesson.json.result.content[0].text).ok).toBe(true);
+
+    const delCore = await handleApiRequest(
+      new Request('http://localhost:5173/api/topics/ted', { method: 'DELETE' })
+    );
+    expect(delCore.status).toBe(400);
+
+    const delCustom = await handleApiRequest(
+      new Request('http://localhost:5173/api/topics/podcast-club?reassignTo=daily', {
+        method: 'DELETE'
+      })
+    );
+    expect(delCustom.status).toBe(200);
+    const delCustomJson = await delCustom.json();
+    expect(delCustomJson.ok).toBe(true);
+    expect(delCustomJson.reassignedCount).toBe(1);
+    expect(delCustomJson.reassignedTo).toBe('daily');
+
+    const fetchedLesson = await callMcp('tools/call', {
+      name: 'get_lesson',
+      arguments: { id: 'topic-reassign-test-01' }
+    });
+    expect(JSON.parse(fetchedLesson.json.result.content[0].text).lesson.topic).toBe('daily');
+
+    await callMcp('tools/call', {
+      name: 'delete_lesson',
+      arguments: { id: 'topic-reassign-test-01' }
+    });
   });
 });

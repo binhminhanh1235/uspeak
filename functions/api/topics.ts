@@ -4,4 +4,5 @@ export async function onRequest(context: any) {
   return handleApiRequest(context.request, context);
 }
 export const onRequestGet = onRequest;
+export const onRequestPost = onRequest;
 export const onRequestOptions = onRequest;

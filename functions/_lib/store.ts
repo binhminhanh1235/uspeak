@@ -1,12 +1,15 @@
 import { getStore } from '@edgeone/pages-blob';
 import {
-  CORE_TOPICS,
+  DEFAULT_FALLBACK_TOPIC,
   Lesson,
   LessonIndexEntry,
   StudyState,
+  TopicInfo,
+  TopicSummary,
   toLessonIndexEntry
 } from '../../shared/schema';
 import { STARTER_LESSONS } from '../../shared/starter-lessons';
+import { isCoreTopic, mergeTopicsWithLessons, validateTopicInput } from '../../shared/topics';
 import { sanitizeSvg, validateLesson } from '../../shared/validator';
 
 export interface StoredMedia {
@@ -18,6 +21,8 @@ export interface StoredMedia {
 }
 
 const memoryLessons = new Map<string, Lesson>();
+const memoryTopics = new Map<string, TopicInfo>();
+const memoryDeletedLessonIds = new Set<string>();
 const memoryMedia = new Map<string, StoredMedia>();
 let memoryStudyState: StudyState = {
   savedLessonIds: [],
@@ -30,7 +35,9 @@ let initialized = false;
 function ensureMemorySeeded() {
   if (initialized) return;
   for (const lesson of STARTER_LESSONS) {
-    memoryLessons.set(lesson.id, lesson);
+    if (!memoryDeletedLessonIds.has(lesson.id)) {
+      memoryLessons.set(lesson.id, lesson);
+    }
   }
   initialized = true;
 }
@@ -154,7 +161,13 @@ export function checkSecretAuthorized(context: any = {}, providedSecret = ''): b
   return false;
 }
 
-async function gistLoadAll(token: string, gistId: string): Promise<Lesson[] | null> {
+interface GistPayloadData {
+  lessons: Lesson[];
+  topics: TopicInfo[];
+  deletedLessonIds: string[];
+}
+
+async function gistLoadAll(token: string, gistId: string): Promise<GistPayloadData | null> {
   if (!token || !gistId) return null;
   try {
     const res = await fetch(`https://api.github.com/gists/${gistId}`, {
@@ -163,9 +176,13 @@ async function gistLoadAll(token: string, gistId: string): Promise<Lesson[] | nu
     if (!res.ok) return null;
     const data: any = await res.json();
     const file = data?.files?.[GIST_FILENAME];
-    if (!file || !file.content) return [];
+    if (!file || !file.content) return { lessons: [], topics: [], deletedLessonIds: [] };
     const parsed = JSON.parse(file.content);
-    return Array.isArray(parsed.lessons) ? parsed.lessons : [];
+    return {
+      lessons: Array.isArray(parsed.lessons) ? parsed.lessons : [],
+      topics: Array.isArray(parsed.topics) ? parsed.topics : [],
+      deletedLessonIds: Array.isArray(parsed.deletedLessonIds) ? parsed.deletedLessonIds : []
+    };
   } catch {
     return null;
   }
@@ -183,7 +200,9 @@ async function gistSaveAll(token: string, gistId: string, lessons: Lesson[]): Pr
               version: 1,
               updatedAt: new Date().toISOString(),
               index: lessons.map(toLessonIndexEntry),
-              lessons
+              lessons,
+              topics: Array.from(memoryTopics.values()),
+              deletedLessonIds: Array.from(memoryDeletedLessonIds)
             },
             null,
             2
@@ -206,13 +225,22 @@ async function gistSaveAll(token: string, gistId: string, lessons: Lesson[]): Pr
 // Unified Store Operations (Blob -> Gist -> Memory)
 // ---------------------------------------------------------------------------
 export async function getAllLessonsFromStore(context: any = {}): Promise<Lesson[]> {
+  const blobDeleted = await blobGetJson<string[]>('deleted_lesson_ids.json', context);
+  if (Array.isArray(blobDeleted)) {
+    for (const id of blobDeleted) {
+      if (typeof id === 'string') memoryDeletedLessonIds.add(id);
+    }
+  }
+
   ensureMemorySeeded();
 
   const blobLessons = await blobGetJson<Lesson[]>('all_lessons.json', context);
-  if (Array.isArray(blobLessons) && blobLessons.length > 0) {
+  if (Array.isArray(blobLessons)) {
+    memoryLessons.clear();
     for (const l of blobLessons) {
-      if (l?.id) memoryLessons.set(l.id, l);
+      if (l?.id && !memoryDeletedLessonIds.has(l.id)) memoryLessons.set(l.id, l);
     }
+    initialized = true;
   } else {
     const store = getBlobStore(context);
     if (store) {
@@ -226,12 +254,26 @@ export async function getAllLessonsFromStore(context: any = {}): Promise<Lesson[
     }
   }
 
+  const blobTopics = await blobGetJson<TopicInfo[]>('topics.json', context);
+  if (Array.isArray(blobTopics)) {
+    for (const t of blobTopics) {
+      if (t?.slug) memoryTopics.set(t.slug, t);
+    }
+  }
+
   const { hasGist, githubToken, gistId } = resolveEnvConfig(context);
   if (hasGist) {
     const remote = await gistLoadAll(githubToken, gistId);
-    if (Array.isArray(remote) && remote.length > 0) {
-      for (const l of remote) {
-        if (l?.id) memoryLessons.set(l.id, l);
+    if (remote) {
+      for (const delId of remote.deletedLessonIds) {
+        memoryDeletedLessonIds.add(delId);
+        memoryLessons.delete(delId);
+      }
+      for (const t of remote.topics) {
+        if (t?.slug) memoryTopics.set(t.slug, t);
+      }
+      for (const l of remote.lessons) {
+        if (l?.id && !memoryDeletedLessonIds.has(l.id)) memoryLessons.set(l.id, l);
       }
     }
   }
@@ -287,6 +329,7 @@ async function persistLessonsCollection(allLessons: Lesson[], singleLesson?: Les
   const blobSaved = await blobSetJson('all_lessons.json', allLessons, context);
   if (blobSaved) {
     await blobSetJson('index/lessons.json', index, context);
+    await blobSetJson('deleted_lesson_ids.json', Array.from(memoryDeletedLessonIds), context);
     if (singleLesson) {
       await blobSetJson(`lessons/${singleLesson.id}.json`, singleLesson, context);
     }
@@ -301,6 +344,22 @@ async function persistLessonsCollection(allLessons: Lesson[], singleLesson?: Les
 
   const isPersistent = targets.includes('edgeone_blob') || targets.includes('github_gist');
   return { targets, isPersistent };
+}
+
+async function persistTopicsCollection(context: any = {}) {
+  const targets: string[] = [];
+  const topicsList = Array.from(memoryTopics.values());
+  const blobSaved = await blobSetJson('topics.json', topicsList, context);
+  if (blobSaved) targets.push('edgeone_blob');
+
+  const { hasGist, githubToken, gistId } = resolveEnvConfig(context);
+  if (hasGist) {
+    const allCurrent = Array.from(memoryLessons.values());
+    const saved = await gistSaveAll(githubToken, gistId, allCurrent);
+    if (saved) targets.push('github_gist');
+  }
+
+  return { targets, isPersistent: targets.length > 0 };
 }
 
 export async function createOrUpdateLessonInStore(
@@ -352,6 +411,7 @@ export async function createOrUpdateLessonInStore(
     updatedAt: now
   };
 
+  memoryDeletedLessonIds.delete(finalLesson.id);
   memoryLessons.set(finalLesson.id, finalLesson);
   const allCurrent = Array.from(memoryLessons.values());
   const { targets, isPersistent } = await persistLessonsCollection(allCurrent, finalLesson, context);
@@ -408,6 +468,7 @@ export async function batchCreateLessonsInStore(lessonsInput: Lesson[], context:
       createdAt: existing?.createdAt || item.createdAt || now,
       updatedAt: now
     };
+    memoryDeletedLessonIds.delete(finalLesson.id);
     memoryLessons.set(finalLesson.id, finalLesson);
     existingIds.add(finalLesson.id);
     created.push(toLessonIndexEntry(finalLesson));
@@ -430,6 +491,9 @@ export async function batchCreateLessonsInStore(lessonsInput: Lesson[], context:
 export async function deleteLessonFromStore(id: string, context: any = {}) {
   await getAllLessonsFromStore(context);
   const existed = memoryLessons.delete(id);
+  if (existed) {
+    memoryDeletedLessonIds.add(id);
+  }
   const allCurrent = Array.from(memoryLessons.values());
 
   await blobDeleteKey(`lessons/${id}.json`, context);
@@ -438,32 +502,89 @@ export async function deleteLessonFromStore(id: string, context: any = {}) {
   return { ok: existed, id };
 }
 
-export async function getTopicsSummary(context: any = {}) {
+export async function getTopicsFromStore(context: any = {}): Promise<TopicSummary[]> {
   const all = await getAllLessonsFromStore(context);
-  const map = new Map<
-    string,
-    { slug: string; title: string; emoji: string; description: string; count: number; isCore: boolean }
-  >();
+  return mergeTopicsWithLessons(Array.from(memoryTopics.values()), all);
+}
 
-  for (const t of CORE_TOPICS) {
-    map.set(t.slug, { ...t, count: 0, isCore: true });
+export async function getTopicsSummary(context: any = {}): Promise<TopicSummary[]> {
+  return getTopicsFromStore(context);
+}
+
+export async function upsertTopicInStore(topicInput: unknown, context: any = {}) {
+  const validation = validateTopicInput(topicInput);
+  if (!validation.valid || !validation.topic) {
+    return { ok: false, errors: validation.errors };
   }
 
-  for (const l of all) {
-    if (!map.has(l.topic)) {
-      map.set(l.topic, {
-        slug: l.topic,
-        title: l.topic,
-        emoji: '📚',
-        description: 'Chủ đề mở rộng',
-        count: 0,
-        isCore: false
+  await getAllLessonsFromStore(context);
+  memoryTopics.set(validation.topic.slug, validation.topic);
+  const { targets, isPersistent } = await persistTopicsCollection(context);
+  const topics = await getTopicsFromStore(context);
+
+  return {
+    ok: true,
+    topic: validation.topic,
+    topics,
+    targets,
+    isPersistent
+  };
+}
+
+export async function deleteTopicFromStore(
+  slug: string,
+  reassignTo = DEFAULT_FALLBACK_TOPIC,
+  context: any = {}
+) {
+  const cleanSlug = (slug || '').trim().toLowerCase();
+  if (!cleanSlug) {
+    return { ok: false, error: 'Thiếu slug chủ đề cần xoá.' };
+  }
+  if (isCoreTopic(cleanSlug)) {
+    return {
+      ok: false,
+      error: 'Không thể xoá chủ đề gốc mặc định (chỉ có thể chỉnh sửa tên/emoji/mô tả).'
+    };
+  }
+
+  await getAllLessonsFromStore(context);
+  const targetSlug =
+    reassignTo && reassignTo.trim() && reassignTo.trim().toLowerCase() !== cleanSlug
+      ? reassignTo.trim().toLowerCase()
+      : cleanSlug === DEFAULT_FALLBACK_TOPIC
+        ? 'ted'
+        : DEFAULT_FALLBACK_TOPIC;
+
+  const now = new Date().toISOString();
+  let reassignedCount = 0;
+  for (const [id, lesson] of memoryLessons.entries()) {
+    if (lesson.topic === cleanSlug) {
+      memoryLessons.set(id, {
+        ...lesson,
+        topic: targetSlug,
+        version: (lesson.version || 1) + 1,
+        updatedAt: now
       });
+      reassignedCount += 1;
     }
-    map.get(l.topic)!.count += 1;
   }
 
-  return Array.from(map.values());
+  const existed = memoryTopics.delete(cleanSlug);
+  if (reassignedCount > 0) {
+    await persistLessonsCollection(Array.from(memoryLessons.values()), undefined, context);
+  }
+  const { targets, isPersistent } = await persistTopicsCollection(context);
+  const topics = await getTopicsFromStore(context);
+
+  return {
+    ok: existed || reassignedCount > 0,
+    deletedSlug: cleanSlug,
+    reassignedTo: targetSlug,
+    reassignedCount,
+    topics,
+    targets,
+    isPersistent
+  };
 }
 
 // ---------------------------------------------------------------------------

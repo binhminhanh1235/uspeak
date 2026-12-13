@@ -23,7 +23,7 @@ description: Tạo bài học song ngữ EN-VI, tách cụm từ IPA và sơ đ�
 # uSpeak Lesson Creator
 
 1. Gọi \`get_lesson_spec\` để lấy schema, danh sách topic và cấu trúc diagram.
-   (Tuỳ chọn: gọi \`get_saved_vocabulary\` để tạo bài ôn tập từ chính các từ người dùng đã lưu.)
+   (Tuỳ chọn: gọi \`list_topics\` / \`upsert_topic\` / \`delete_topic\` để quản lý chủ đề, hoặc \`get_saved_vocabulary\` để tạo bài ôn tập từ các từ đã lưu.)
 2. Chuyển chủ đề / bài viết / transcript thành 4-12 câu văn nói tự nhiên:
    - \`en\`: câu tiếng Anh ngắn gọn, tự nhiên.
    - \`vi\`: bản dịch tiếng Việt mượt mà theo ngữ cảnh.

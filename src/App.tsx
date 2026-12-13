@@ -1,21 +1,26 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import {
+  DEFAULT_FALLBACK_TOPIC,
   Lesson,
+  LessonLevel,
   LessonToken,
   SavedVocabItem,
   SentenceMedia,
   StudyState,
+  TopicInfo,
   normalizeWordKey,
   tokenizeSentenceFallback
 } from '../shared/schema';
 import { STARTER_LESSONS } from '../shared/starter-lessons';
 import { DAY_MS, DEFAULT_EASE_FACTOR, SrsRating, computeNextReview } from '../shared/srs';
 import { getThemeById, pickRandomNextTheme } from '../shared/themes';
+import { isCoreTopic, mergeTopicsWithLessons, validateTopicInput } from '../shared/topics';
 import { BottomControlBar } from './components/BottomControlBar';
 import { DynamicMediaArea } from './components/DynamicMediaArea';
-import { LibrarySheet } from './components/LibrarySheet';
+import { LibrarySheet, LibraryTab } from './components/LibrarySheet';
 import { MediaLightbox } from './components/MediaLightbox';
 import { ActiveTokenLookup, TokenPopover } from './components/TokenPopover';
+import { TopicQuickPicker } from './components/TopicQuickPicker';
 import { TranscriptArea } from './components/TranscriptArea';
 import { VocabNotesDrawer } from './components/VocabNotesDrawer';
 import { computeTokenSpans, createKaraokeFallbackTicker, findTokenIndexForChar } from './lib/audio/karaoke';
@@ -27,15 +32,30 @@ import {
   DEFAULT_STUDY_STATE,
   DEFAULT_USER_SETTINGS,
   UserSettings,
+  idbDeleteLessons,
+  idbLoadDeletedLessonIds,
   idbLoadSettings,
   idbLoadStudyState,
+  idbSaveCustomTopics,
+  idbSaveDeletedLessonIds,
+  idbSaveLesson,
+  idbSaveLessons,
   idbSaveSettings,
   idbSaveStudyState
 } from './lib/storage/idb';
-import { loadLessonsUnified, syncStudyStateToCloud } from './lib/storage/sync';
+import {
+  loadLessonsUnified,
+  syncBatchLessonsToCloud,
+  syncDeleteLessonsToCloud,
+  syncDeleteTopicToCloud,
+  syncStudyStateToCloud,
+  syncUpsertLessonToCloud,
+  syncUpsertTopicToCloud
+} from './lib/storage/sync';
 
 export function App() {
   const [lessons, setLessons] = useState<Lesson[]>(STARTER_LESSONS);
+  const [customTopics, setCustomTopics] = useState<TopicInfo[]>([]);
   const [settings, setSettings] = useState<UserSettings>(DEFAULT_USER_SETTINGS);
   const [studyState, setStudyState] = useState<StudyState>(DEFAULT_STUDY_STATE);
 
@@ -47,6 +67,8 @@ export function App() {
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
   const [drawerOpen, setDrawerOpen] = useState<boolean>(false);
   const [libraryOpen, setLibraryOpen] = useState<boolean>(false);
+  const [libraryInitialTab, setLibraryInitialTab] = useState<LibraryTab>('lessons');
+  const [topicPickerOpen, setTopicPickerOpen] = useState<boolean>(false);
   const [lightboxMedia, setLightboxMedia] = useState<SentenceMedia | null>(null);
   const [activeLookup, setActiveLookup] = useState<ActiveTokenLookup | null>(null);
   const [themeToast, setThemeToast] = useState<string>('');
@@ -95,6 +117,7 @@ export function App() {
       if (!mounted) return;
       setSettings(loadedSettings);
       setStudyState(loadedState);
+      setCustomTopics(loadedLessons.topics);
       if (loadedLessons.lessons.length > 0) {
         setLessons(loadedLessons.lessons);
         const match = loadedLessons.lessons.find((l) => l.id === loadedSettings.lastLessonId);
@@ -130,17 +153,47 @@ export function App() {
     });
   }, []);
 
-  // Active feed list (respecting Saved-Only toggle)
+  const topicSummaries = useMemo(
+    () => mergeTopicsWithLessons(customTopics, lessons),
+    [customTopics, lessons]
+  );
+
+  const activeTopicInfo = useMemo(
+    () => topicSummaries.find((t) => t.slug === settings.activeTopic) || null,
+    [topicSummaries, settings.activeTopic]
+  );
+
+  // Active feed list (respecting activeTopic + Saved-Only toggle)
   const feedLessons = useMemo(() => {
-    if (!settings.savedOnlyMode) return lessons;
-    const saved = lessons.filter((l) => studyState.savedLessonIds.includes(l.id));
-    return saved.length > 0 ? saved : lessons;
-  }, [lessons, settings.savedOnlyMode, studyState.savedLessonIds]);
+    const byTopic =
+      settings.activeTopic && settings.activeTopic !== 'all'
+        ? lessons.filter((l) => l.topic === settings.activeTopic)
+        : lessons;
+    const topicPool = byTopic.length > 0 ? byTopic : lessons;
+    if (!settings.savedOnlyMode) return topicPool;
+    const saved = topicPool.filter((l) => studyState.savedLessonIds.includes(l.id));
+    return saved.length > 0 ? saved : topicPool;
+  }, [lessons, settings.activeTopic, settings.savedOnlyMode, studyState.savedLessonIds]);
 
   const currentLesson = useMemo(
-    () => lessons.find((l) => l.id === currentLessonId) || lessons[0] || STARTER_LESSONS[0],
-    [lessons, currentLessonId]
+    () =>
+      feedLessons.find((l) => l.id === currentLessonId) ||
+      lessons.find((l) => l.id === currentLessonId) ||
+      feedLessons[0] ||
+      lessons[0] ||
+      STARTER_LESSONS[0],
+    [feedLessons, lessons, currentLessonId]
   );
+
+  const feedPositionIdx = useMemo(() => {
+    const idx = feedLessons.findIndex((l) => l.id === currentLesson.id);
+    return idx >= 0 ? idx : 0;
+  }, [feedLessons, currentLesson.id]);
+
+  const feedLessonsRef = useRef<Lesson[]>(feedLessons);
+  feedLessonsRef.current = feedLessons;
+  const autoNextLessonRef = useRef<boolean>(settings.autoNextLesson);
+  autoNextLessonRef.current = settings.autoNextLesson;
 
   const activeSentence = currentLesson.sentences[activeSentenceIdx] || currentLesson.sentences[0];
   const isLessonSaved = studyState.savedLessonIds.includes(currentLesson.id);
@@ -226,6 +279,20 @@ export function App() {
         }
         if (activeSentenceIdx < currentLesson.sentences.length - 1) {
           setActiveSentenceIdx((i) => i + 1);
+        } else if (autoNextLessonRef.current && feedLessonsRef.current.length > 1) {
+          const list = feedLessonsRef.current;
+          const idx = list.findIndex((l) => l.id === currentLesson.id);
+          const next = list[(idx + 1) % list.length];
+          if (next) {
+            setCurrentLessonId(next.id);
+            setActiveSentenceIdx(0);
+            setActiveLookup(null);
+            updateSettings({ lastLessonId: next.id });
+          } else {
+            setActiveSentenceIdx(0);
+            setIsPlaying(false);
+            releaseWakeLock();
+          }
         } else {
           // Loop back to start of lesson or pause cleanly
           setActiveSentenceIdx(0);
@@ -341,6 +408,7 @@ export function App() {
         setActiveLookup(null);
         setDrawerOpen(false);
         setLibraryOpen(false);
+        setTopicPickerOpen(false);
         setLightboxMedia(null);
       }
     };
@@ -372,17 +440,226 @@ export function App() {
     musicController.start(track, settings.musicVolume);
   };
 
+  const handleToggleSaveLessonById = useCallback(
+    (targetId: string) => {
+      updateStudyState((prev) => {
+        const exists = prev.savedLessonIds.includes(targetId);
+        return {
+          ...prev,
+          savedLessonIds: exists
+            ? prev.savedLessonIds.filter((id) => id !== targetId)
+            : [targetId, ...prev.savedLessonIds]
+        };
+      });
+    },
+    [updateStudyState]
+  );
+
   const handleToggleSaveLesson = () => {
-    updateStudyState((prev) => {
-      const exists = prev.savedLessonIds.includes(currentLesson.id);
-      return {
-        ...prev,
-        savedLessonIds: exists
-          ? prev.savedLessonIds.filter((id) => id !== currentLesson.id)
-          : [currentLesson.id, ...prev.savedLessonIds]
-      };
-    });
+    handleToggleSaveLessonById(currentLesson.id);
   };
+
+  const handleSelectFeedTopic = useCallback(
+    (slug: string) => {
+      updateSettings({ activeTopic: slug });
+      const matching =
+        slug === 'all' ? lessons : lessons.filter((l) => l.topic === slug);
+      if (matching.length > 0 && !matching.some((l) => l.id === currentLessonId)) {
+        switchToLesson(matching[0].id);
+      }
+    },
+    [lessons, currentLessonId, switchToLesson, updateSettings]
+  );
+
+  const handleUpsertTopic = useCallback(
+    async (input: { slug?: string; title: string; emoji: string; description: string }): Promise<TopicInfo | null> => {
+      const val = validateTopicInput(input);
+      if (!val.valid || !val.topic) return null;
+      const savedTopic = val.topic;
+      setCustomTopics((prev) => {
+        const next = [...prev.filter((t) => t.slug !== savedTopic.slug), savedTopic];
+        idbSaveCustomTopics(next);
+        return next;
+      });
+      syncUpsertTopicToCloud(savedTopic);
+      return savedTopic;
+    },
+    []
+  );
+
+  const handleDeleteTopic = useCallback(
+    async (slug: string, reassignTo: string) => {
+      const cleanSlug = slug.trim().toLowerCase();
+      if (isCoreTopic(cleanSlug)) return;
+      const target =
+        reassignTo && reassignTo !== cleanSlug
+          ? reassignTo
+          : cleanSlug === DEFAULT_FALLBACK_TOPIC
+            ? 'ted'
+            : DEFAULT_FALLBACK_TOPIC;
+
+      const now = new Date().toISOString();
+      const updatedLessons: Lesson[] = [];
+      setLessons((prev) => {
+        const next = prev.map((l) => {
+          if (l.topic !== cleanSlug) return l;
+          const updated: Lesson = {
+            ...l,
+            topic: target,
+            version: (l.version || 1) + 1,
+            updatedAt: now
+          };
+          updatedLessons.push(updated);
+          return updated;
+        });
+        if (updatedLessons.length > 0) idbSaveLessons(updatedLessons);
+        return next;
+      });
+
+      setCustomTopics((prev) => {
+        const next = prev.filter((t) => t.slug !== cleanSlug);
+        idbSaveCustomTopics(next);
+        return next;
+      });
+
+      if (settings.activeTopic === cleanSlug) {
+        updateSettings({ activeTopic: target });
+      }
+      syncDeleteTopicToCloud(cleanSlug, target);
+    },
+    [settings.activeTopic, updateSettings]
+  );
+
+  const handleUpdateLessonMeta = useCallback(
+    async (
+      lessonId: string,
+      patch: { title: string; topic: string; level: LessonLevel; tags: string[] }
+    ) => {
+      let updatedLesson: Lesson | null = null;
+      const now = new Date().toISOString();
+      setLessons((prev) =>
+        prev.map((l) => {
+          if (l.id !== lessonId) return l;
+          updatedLesson = {
+            ...l,
+            title: patch.title,
+            topic: patch.topic,
+            level: patch.level,
+            tags: patch.tags,
+            version: (l.version || 1) + 1,
+            updatedAt: now
+          };
+          return updatedLesson;
+        })
+      );
+      if (updatedLesson) {
+        await idbSaveLesson(updatedLesson);
+        syncUpsertLessonToCloud(updatedLesson, true);
+      }
+    },
+    []
+  );
+
+  const handleBulkMoveTopic = useCallback(async (lessonIds: string[], targetTopic: string) => {
+    const idSet = new Set(lessonIds);
+    const now = new Date().toISOString();
+    const changed: Lesson[] = [];
+    setLessons((prev) =>
+      prev.map((l) => {
+        if (!idSet.has(l.id)) return l;
+        const next: Lesson = {
+          ...l,
+          topic: targetTopic,
+          version: (l.version || 1) + 1,
+          updatedAt: now
+        };
+        changed.push(next);
+        return next;
+      })
+    );
+    if (changed.length > 0) {
+      await idbSaveLessons(changed);
+      syncBatchLessonsToCloud(changed);
+    }
+  }, []);
+
+  const handleDeleteLessons = useCallback(
+    async (lessonIds: string[]) => {
+      if (lessonIds.length === 0) return;
+      const delSet = new Set(lessonIds);
+      const existingDeleted = await idbLoadDeletedLessonIds();
+      await idbSaveDeletedLessonIds([...existingDeleted, ...lessonIds]);
+      await idbDeleteLessons(lessonIds);
+
+      let fallbackId = '';
+      setLessons((prev) => {
+        const next = prev.filter((l) => !delSet.has(l.id));
+        if (delSet.has(currentLessonId)) {
+          fallbackId = next[0]?.id || '';
+        }
+        return next;
+      });
+
+      if (fallbackId) {
+        switchToLesson(fallbackId);
+      }
+
+      updateStudyState((prev) => ({
+        ...prev,
+        savedLessonIds: prev.savedLessonIds.filter((id) => !delSet.has(id))
+      }));
+
+      syncDeleteLessonsToCloud(lessonIds);
+    },
+    [currentLessonId, switchToLesson, updateStudyState]
+  );
+
+  const handleRestoreStarterLessons = useCallback(async (): Promise<number> => {
+    const existingIds = new Set(lessons.map((l) => l.id));
+    const missing = STARTER_LESSONS.filter((s) => !existingIds.has(s.id));
+    if (missing.length === 0) return 0;
+
+    const starterSet = new Set(missing.map((m) => m.id));
+    const existingDeleted = await idbLoadDeletedLessonIds();
+    await idbSaveDeletedLessonIds(existingDeleted.filter((id) => !starterSet.has(id)));
+    await idbSaveLessons(missing);
+
+    setLessons((prev) => [...prev, ...missing]);
+    syncBatchLessonsToCloud(missing);
+    return missing.length;
+  }, [lessons]);
+
+  const handleImportBundle = useCallback(
+    async (importedLessons: Lesson[], importedTopics: TopicInfo[]) => {
+      if (importedTopics.length > 0) {
+        setCustomTopics((prev) => {
+          const map = new Map(prev.map((t) => [t.slug, t]));
+          for (const t of importedTopics) map.set(t.slug, t);
+          const next = Array.from(map.values());
+          idbSaveCustomTopics(next);
+          return next;
+        });
+        for (const t of importedTopics) {
+          syncUpsertTopicToCloud(t);
+        }
+      }
+
+      if (importedLessons.length > 0) {
+        const importedIds = new Set(importedLessons.map((l) => l.id));
+        const existingDeleted = await idbLoadDeletedLessonIds();
+        await idbSaveDeletedLessonIds(existingDeleted.filter((id) => !importedIds.has(id)));
+        await idbSaveLessons(importedLessons);
+
+        setLessons((prev) => {
+          const map = new Map(prev.map((l) => [l.id, l]));
+          for (const l of importedLessons) map.set(l.id, l);
+          return Array.from(map.values());
+        });
+        syncBatchLessonsToCloud(importedLessons);
+      }
+    },
+    []
+  );
 
   // Tap & Hold Lookup -> Auto-Pause -> Save -> Auto-Resume
   const handleTokenHoldLookup = (lookup: ActiveTokenLookup) => {
@@ -481,15 +758,36 @@ export function App() {
           <button
             type="button"
             className="top-icon-btn"
-            onClick={() => setLibraryOpen(true)}
+            onClick={() => {
+              setLibraryInitialTab('lessons');
+              setLibraryOpen(true);
+            }}
             aria-label="Mở thư viện bài học"
             data-testid="back-library-btn"
           >
             ←
           </button>
-          <h1 className="lesson-title" title={currentLesson.title} data-testid="lesson-title">
-            {currentLesson.title}
-          </h1>
+          <div className="top-title-stack">
+            <h1 className="lesson-title" title={currentLesson.title} data-testid="lesson-title">
+              {currentLesson.title}
+            </h1>
+            <button
+              type="button"
+              className={`top-topic-pill ${settings.activeTopic !== 'all' ? 'filtered' : ''}`}
+              onClick={() => setTopicPickerOpen(true)}
+              aria-label="Chọn chủ đề bài học"
+              data-testid="top-topic-pill"
+            >
+              <span>
+                {activeTopicInfo ? `${activeTopicInfo.emoji} ${activeTopicInfo.title}` : '🌐 Tất cả'}
+              </span>
+              <span className="top-topic-pos">
+                {feedPositionIdx + 1}/{feedLessons.length}
+                {settings.autoNextLesson ? ' · ⏭' : ''}
+              </span>
+              <span>▾</span>
+            </button>
+          </div>
         </div>
 
         <div className="top-right">
@@ -570,6 +868,7 @@ export function App() {
         voices={voices}
         loopSentence={settings.loopSentence}
         blindListening={settings.blindListening}
+        autoNextLesson={settings.autoNextLesson}
         shadowingMode={settings.shadowingMode}
         shadowingGapMsLeft={shadowingGapMsLeft}
         shadowingGapTotalMs={shadowingGapTotalMs}
@@ -593,6 +892,7 @@ export function App() {
         onChangeVoice={(voiceURI) => updateSettings({ ttsVoiceURI: voiceURI })}
         onToggleLoop={() => updateSettings({ loopSentence: !settings.loopSentence })}
         onToggleBlind={() => updateSettings({ blindListening: !settings.blindListening })}
+        onToggleAutoNext={() => updateSettings({ autoNextLesson: !settings.autoNextLesson })}
         onToggleShadowing={() => updateSettings({ shadowingMode: !settings.shadowingMode })}
         onToggleRecordClip={handleToggleRecordClip}
         onPlayRecordedClip={() => clipperRef.current?.playLastClip()}
@@ -666,17 +966,47 @@ export function App() {
         }
       />
 
+      {/* Topic Quick Picker */}
+      <TopicQuickPicker
+        isOpen={topicPickerOpen}
+        topics={topicSummaries}
+        activeTopic={settings.activeTopic}
+        totalLessons={lessons.length}
+        savedOnlyMode={settings.savedOnlyMode}
+        autoNextLesson={settings.autoNextLesson}
+        onToggleAutoNext={() => updateSettings({ autoNextLesson: !settings.autoNextLesson })}
+        onSelectTopic={handleSelectFeedTopic}
+        onManageTopics={() => {
+          setLibraryInitialTab('topics');
+          setLibraryOpen(true);
+        }}
+        onClose={() => setTopicPickerOpen(false)}
+      />
+
       {/* Library & AI MCP Sheet */}
       <LibrarySheet
         isOpen={libraryOpen}
+        initialTab={libraryInitialTab}
         lessons={lessons}
+        topics={topicSummaries}
+        activeTopic={settings.activeTopic}
         currentLessonId={currentLesson.id}
         savedLessonIds={studyState.savedLessonIds}
         onClose={() => setLibraryOpen(false)}
         onSelectLesson={switchToLesson}
+        onSelectFeedTopic={handleSelectFeedTopic}
+        onToggleSaveLessonById={handleToggleSaveLessonById}
+        onUpdateLessonMeta={handleUpdateLessonMeta}
+        onDeleteLessons={handleDeleteLessons}
+        onBulkMoveTopic={handleBulkMoveTopic}
+        onRestoreStarterLessons={handleRestoreStarterLessons}
+        onImportBundle={handleImportBundle}
+        onUpsertTopic={handleUpsertTopic}
+        onDeleteTopic={handleDeleteTopic}
         onRefreshLessons={async () => {
           const res = await loadLessonsUnified();
           if (res.lessons.length > 0) setLessons(res.lessons);
+          setCustomTopics(res.topics);
         }}
       />
 

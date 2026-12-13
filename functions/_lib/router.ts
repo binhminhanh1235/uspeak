@@ -3,6 +3,7 @@ import {
   checkSecretAuthorized,
   createOrUpdateLessonInStore,
   deleteLessonFromStore,
+  deleteTopicFromStore,
   getAllLessonsFromStore,
   getLessonByIdFromStore,
   getLessonIndexFromStore,
@@ -11,7 +12,8 @@ import {
   getTopicsSummary,
   resolveEnvConfig,
   saveMediaToStore,
-  saveStudyStateToStore
+  saveStudyStateToStore,
+  upsertTopicInStore
 } from './store';
 import { getLessonSpec } from '../../shared/starter-lessons';
 import { isCardDue, sortVocabBySrs } from '../../shared/srs';
@@ -51,7 +53,7 @@ function base64ToUint8Array(base64: string): Uint8Array {
 }
 
 // ---------------------------------------------------------------------------
-// MCP JSON-RPC 2.0 Zero-Dependency Server (11 Tools)
+// MCP JSON-RPC 2.0 Zero-Dependency Server (13 Tools)
 // ---------------------------------------------------------------------------
 export const MCP_TOOLS_MANIFEST = [
   {
@@ -138,8 +140,34 @@ export const MCP_TOOLS_MANIFEST = [
   },
   {
     name: 'list_topics',
-    description: 'Danh sách các chủ đề hiện có và số lượng bài học mỗi chủ đề.',
+    description: 'Danh sách các chủ đề hiện có (bao gồm chủ đề tuỳ chỉnh) và số lượng bài học mỗi chủ đề.',
     inputSchema: { type: 'object', properties: {} }
+  },
+  {
+    name: 'upsert_topic',
+    description: 'Tạo chủ đề tuỳ chỉnh mới hoặc cập nhật tên/emoji/mô tả của chủ đề hiện có (bao gồm cả chủ đề gốc).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        slug: { type: 'string', description: 'Optional kebab-case slug (tự tạo từ title nếu bỏ trống)' },
+        title: { type: 'string', description: 'Tên hiển thị của chủ đề' },
+        emoji: { type: 'string', description: 'Emoji đại diện (vd: 🎯)' },
+        description: { type: 'string', description: 'Mô tả ngắn cho chủ đề' }
+      },
+      required: ['title']
+    }
+  },
+  {
+    name: 'delete_topic',
+    description: 'Xoá một chủ đề tuỳ chỉnh (không xoá được 6 chủ đề gốc) và tự động chuyển các bài học sang chủ đề thay thế.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        slug: { type: 'string', description: 'Slug chủ đề tuỳ chỉnh cần xoá' },
+        reassignTo: { type: 'string', description: 'Slug chủ đề nhận bài học (mặc định: "daily")' }
+      },
+      required: ['slug']
+    }
   },
   {
     name: 'upload_media',
@@ -209,6 +237,14 @@ async function executeMcpTool(name: string, args: any = {}, context: any = {}) {
     case 'list_topics': {
       const topics = await getTopicsSummary(context);
       return { data: { topics } };
+    }
+    case 'upsert_topic': {
+      const res = await upsertTopicInStore(args, context);
+      return { isError: !res.ok, data: res };
+    }
+    case 'delete_topic': {
+      const res = await deleteTopicFromStore(args.slug, args.reassignTo, context);
+      return { isError: !res.ok, data: res };
     }
     case 'upload_media': {
       const res = await saveMediaToStore(args, context);
@@ -334,9 +370,39 @@ export async function handleApiRequest(request: Request, context: any = {}): Pro
     });
   }
 
-  if (pathname === '/api/topics' && method === 'GET') {
-    const topics = await getTopicsSummary(ctx);
-    return jsonResponse({ topics });
+  if (pathname === '/api/topics') {
+    if (method === 'GET') {
+      const topics = await getTopicsSummary(ctx);
+      return jsonResponse({ topics });
+    }
+    if (method === 'POST') {
+      if (!checkSecretAuthorized(ctx)) return jsonResponse({ error: 'Unauthorized' }, 401);
+      const body: any = await request.json();
+      const res = await upsertTopicInStore(body?.topic || body, ctx);
+      return jsonResponse(res, res.ok ? 201 : 400);
+    }
+  }
+
+  if (pathname.startsWith('/api/topics/')) {
+    const slug = decodeURIComponent(pathname.slice('/api/topics/'.length));
+    if (method === 'PUT') {
+      if (!checkSecretAuthorized(ctx)) return jsonResponse({ error: 'Unauthorized' }, 401);
+      const body: any = await request.json();
+      const res = await upsertTopicInStore({ ...(body?.topic || body), slug }, ctx);
+      return jsonResponse(res, res.ok ? 200 : 400);
+    }
+    if (method === 'DELETE') {
+      if (!checkSecretAuthorized(ctx)) return jsonResponse({ error: 'Unauthorized' }, 401);
+      let reassignTo = url.searchParams.get('reassignTo') || undefined;
+      if (!reassignTo) {
+        try {
+          const body: any = await request.json();
+          if (body?.reassignTo) reassignTo = String(body.reassignTo);
+        } catch {}
+      }
+      const res = await deleteTopicFromStore(slug, reassignTo, ctx);
+      return jsonResponse(res, res.ok ? 200 : 400);
+    }
   }
 
   if (pathname === '/api/lessons') {

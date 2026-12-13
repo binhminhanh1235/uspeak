@@ -1,6 +1,12 @@
-import { Lesson, StudyState } from '../../../shared/schema';
+import { Lesson, StudyState, TopicInfo } from '../../../shared/schema';
 import { STARTER_LESSONS } from '../../../shared/starter-lessons';
-import { idbGetAllLessons, idbSaveLessons } from './idb';
+import {
+  idbGetAllLessons,
+  idbLoadCustomTopics,
+  idbLoadDeletedLessonIds,
+  idbSaveCustomTopics,
+  idbSaveLessons
+} from './idb';
 
 export async function safeJsonFetch<T = any>(url: string, options?: RequestInit): Promise<T | null> {
   try {
@@ -17,41 +23,90 @@ export async function safeJsonFetch<T = any>(url: string, options?: RequestInit)
 
 export async function loadLessonsUnified(): Promise<{
   lessons: Lesson[];
+  topics: TopicInfo[];
   isOfflineFallback: boolean;
 }> {
-  let localLessons = await idbGetAllLessons();
-  if (localLessons.length === 0) {
+  const [rawLocalLessons, localTopics, deletedIds] = await Promise.all([
+    idbGetAllLessons(),
+    idbLoadCustomTopics(),
+    idbLoadDeletedLessonIds()
+  ]);
+
+  const deletedSet = new Set(deletedIds);
+  let localLessons = rawLocalLessons.filter((l) => l?.id && !deletedSet.has(l.id));
+
+  if (localLessons.length === 0 && deletedSet.size === 0) {
     localLessons = [...STARTER_LESSONS];
     await idbSaveLessons(localLessons);
   }
 
-  const map = new Map<string, Lesson>();
+  const lessonMap = new Map<string, Lesson>();
   for (const l of localLessons) {
-    if (l?.id) map.set(l.id, l);
+    if (l?.id) lessonMap.set(l.id, l);
   }
 
-  const remote = await safeJsonFetch<{ lessons: Lesson[] }>('/api/lessons?full=1');
+  const topicMap = new Map<string, TopicInfo>();
+  for (const t of localTopics) {
+    if (t?.slug) topicMap.set(t.slug, t);
+  }
+
+  const [remoteLessonsRes, remoteTopicsRes] = await Promise.all([
+    safeJsonFetch<{ lessons: Lesson[] }>('/api/lessons?full=1'),
+    safeJsonFetch<{ topics: (TopicInfo & { isCore?: boolean })[] }>('/api/topics')
+  ]);
+
   let isOfflineFallback = true;
 
-  if (remote && Array.isArray(remote.lessons) && remote.lessons.length > 0) {
+  if (remoteLessonsRes && Array.isArray(remoteLessonsRes.lessons)) {
     isOfflineFallback = false;
-    for (const rl of remote.lessons) {
-      if (!rl?.id) continue;
-      const existing = map.get(rl.id);
+    for (const rl of remoteLessonsRes.lessons) {
+      if (!rl?.id || deletedSet.has(rl.id)) continue;
+      const existing = lessonMap.get(rl.id);
       if (existing) {
         const tLocal = new Date(existing.updatedAt || existing.createdAt || 0).getTime();
         const tRemote = new Date(rl.updatedAt || rl.createdAt || 0).getTime();
-        if (tRemote >= tLocal) map.set(rl.id, rl);
+        if (tRemote > tLocal) lessonMap.set(rl.id, rl);
       } else {
-        map.set(rl.id, rl);
+        lessonMap.set(rl.id, rl);
       }
     }
-    const merged = Array.from(map.values());
-    await idbSaveLessons(merged);
+    await idbSaveLessons(Array.from(lessonMap.values()));
   }
 
-  const lessons = Array.from(map.values());
-  // Keep starter order or newest updated first
+  if (remoteTopicsRes && Array.isArray(remoteTopicsRes.topics)) {
+    for (const rt of remoteTopicsRes.topics) {
+      if (!rt?.slug) continue;
+      if (!rt.isCore || rt.updatedAt) {
+        const existing = topicMap.get(rt.slug);
+        if (!existing) {
+          topicMap.set(rt.slug, {
+            slug: rt.slug,
+            title: rt.title,
+            emoji: rt.emoji,
+            description: rt.description,
+            isCore: rt.isCore,
+            updatedAt: rt.updatedAt
+          });
+        } else {
+          const tLocal = new Date(existing.updatedAt || 0).getTime();
+          const tRemote = new Date(rt.updatedAt || 0).getTime();
+          if (tRemote > tLocal) {
+            topicMap.set(rt.slug, {
+              slug: rt.slug,
+              title: rt.title,
+              emoji: rt.emoji,
+              description: rt.description,
+              isCore: rt.isCore,
+              updatedAt: rt.updatedAt
+            });
+          }
+        }
+      }
+    }
+    await idbSaveCustomTopics(Array.from(topicMap.values()));
+  }
+
+  const lessons = Array.from(lessonMap.values());
   const starterOrder = new Map(STARTER_LESSONS.map((l, idx) => [l.id, idx]));
   lessons.sort((a, b) => {
     const ia = starterOrder.get(a.id);
@@ -62,7 +117,7 @@ export async function loadLessonsUnified(): Promise<{
     return new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime();
   });
 
-  return { lessons, isOfflineFallback };
+  return { lessons, topics: Array.from(topicMap.values()), isOfflineFallback };
 }
 
 let syncTimer: any = null;
@@ -75,4 +130,70 @@ export function syncStudyStateToCloud(state: StudyState) {
       body: JSON.stringify({ state })
     }).catch(() => {});
   }, 600);
+}
+
+export async function syncUpsertLessonToCloud(lesson: Lesson, isUpdate: boolean): Promise<void> {
+  try {
+    if (isUpdate) {
+      const res = await fetch(`/api/lessons/${encodeURIComponent(lesson.id)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ lesson })
+      });
+      if (res.status === 404 || res.status === 400) {
+        await fetch('/api/lessons', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ lesson })
+        });
+      }
+    } else {
+      await fetch('/api/lessons', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ lesson })
+      });
+    }
+  } catch {}
+}
+
+export async function syncBatchLessonsToCloud(lessons: Lesson[]): Promise<void> {
+  if (lessons.length === 0) return;
+  try {
+    await fetch('/api/lessons', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ lessons })
+    });
+  } catch {}
+}
+
+export async function syncDeleteLessonsToCloud(ids: string[]): Promise<void> {
+  if (ids.length === 0) return;
+  await Promise.allSettled(
+    ids.map((id) =>
+      fetch(`/api/lessons/${encodeURIComponent(id)}`, {
+        method: 'DELETE'
+      })
+    )
+  );
+}
+
+export async function syncUpsertTopicToCloud(topic: TopicInfo): Promise<void> {
+  try {
+    await fetch(`/api/topics/${encodeURIComponent(topic.slug)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ topic })
+    });
+  } catch {}
+}
+
+export async function syncDeleteTopicToCloud(slug: string, reassignTo: string): Promise<void> {
+  try {
+    await fetch(
+      `/api/topics/${encodeURIComponent(slug)}?reassignTo=${encodeURIComponent(reassignTo)}`,
+      { method: 'DELETE' }
+    );
+  } catch {}
 }

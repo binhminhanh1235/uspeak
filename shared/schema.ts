@@ -5,7 +5,25 @@ export interface TopicInfo {
   title: string;
   emoji: string;
   description: string;
+  isCore?: boolean;
+  updatedAt?: string;
 }
+
+export interface TopicSummary extends TopicInfo {
+  count: number;
+  isCore: boolean;
+}
+
+export type LessonSortKey = 'newest' | 'title' | 'topic' | 'sentences';
+
+export interface UspeakExportBundle {
+  version: 1;
+  exportedAt: string;
+  topics: TopicInfo[];
+  lessons: Lesson[];
+}
+
+export const DEFAULT_FALLBACK_TOPIC = 'daily';
 
 export const CORE_TOPICS: TopicInfo[] = [
   { slug: 'ted', title: 'TED & Inspiration', emoji: '🎙️', description: 'Bài nói truyền cảm hứng & tư duy' },
