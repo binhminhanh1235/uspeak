@@ -291,8 +291,14 @@ export async function handleMcpRequest(
     });
   }
 
+  let body: any;
   try {
-    const body: any = await request.json();
+    body = await request.json();
+  } catch {
+    return jsonResponse({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }, 400);
+  }
+
+  try {
     if (!body || typeof body !== 'object') {
       return jsonResponse({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }, 400);
     }

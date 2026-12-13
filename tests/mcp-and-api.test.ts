@@ -186,4 +186,16 @@ describe('uSpeak MCP Server & REST API', () => {
       arguments: { id: 'topic-reassign-test-01' }
     });
   });
+
+  it('returns HTTP 400 JSON-RPC -32700 Parse error for malformed JSON', async () => {
+    const req = new Request('http://localhost:5173/mcp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{bad'
+    });
+    const res = await handleMcpRequest(req);
+    expect(res.status).toBe(400);
+    const json = await res.json();
+    expect(json.error?.code).toBe(-32700);
+  });
 });
