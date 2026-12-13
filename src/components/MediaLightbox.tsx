@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { SentenceMedia } from '../../shared/schema';
-import { sanitizeSvg } from '../../shared/validator';
+import { sanitizeSvgDom } from '../lib/sanitize-svg-dom';
 import { DiagramRenderer } from './DiagramRenderer';
 
 interface MediaLightboxProps {
@@ -146,7 +146,7 @@ export function MediaLightbox({ media, onClose }: MediaLightboxProps) {
           {media.type === 'svg' && (
             <div
               className="lightbox-svg"
-              dangerouslySetInnerHTML={{ __html: sanitizeSvg(media.svg) }}
+              dangerouslySetInnerHTML={{ __html: sanitizeSvgDom(media.svg) }}
             />
           )}
         </div>

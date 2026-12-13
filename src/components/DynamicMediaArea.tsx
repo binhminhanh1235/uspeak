@@ -1,6 +1,6 @@
 import { useRef } from 'preact/hooks';
 import { SentenceMedia } from '../../shared/schema';
-import { sanitizeSvg } from '../../shared/validator';
+import { sanitizeSvgDom } from '../lib/sanitize-svg-dom';
 import { DiagramRenderer } from './DiagramRenderer';
 
 interface DynamicMediaAreaProps {
@@ -87,7 +87,7 @@ export function DynamicMediaArea({
             {media.type === 'svg' && (
               <div
                 className="media-svg"
-                dangerouslySetInnerHTML={{ __html: sanitizeSvg(media.svg) }}
+                dangerouslySetInnerHTML={{ __html: sanitizeSvgDom(media.svg) }}
               />
             )}
 

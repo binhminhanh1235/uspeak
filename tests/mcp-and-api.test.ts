@@ -261,4 +261,100 @@ describe('uSpeak MCP Server & REST API', () => {
     expect(batchJson).toHaveLength(2);
     expect(batchJson[1].result.tools).toHaveLength(13);
   });
+
+  it('rejects non-image MIME types and unsafe SVGs on /api/media and sets nosniff + sandbox CSP headers', async () => {
+    const htmlUpload = await handleApiRequest(
+      new Request('http://localhost:5173/api/media', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'redteam-html-mime',
+          mimeType: 'text/html',
+          dataBase64: 'PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg=='
+        })
+      })
+    );
+    expect(htmlUpload.status).toBe(400);
+    const htmlJson = await htmlUpload.json();
+    expect(htmlJson.error).toBe('UNSUPPORTED_MIME');
+
+    const unsafeSvgUpload = await handleApiRequest(
+      new Request('http://localhost:5173/api/media', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'redteam-unsafe-svg',
+          mimeType: 'image/svg+xml',
+          svg: '<svg/onload=alert(1)><rect width="10" height="10"/></svg>'
+        })
+      })
+    );
+    expect(unsafeSvgUpload.status).toBe(400);
+    const unsafeJson = await unsafeSvgUpload.json();
+    expect(unsafeJson.error).toBe('UNSAFE_SVG');
+
+    const pngUpload = await handleApiRequest(
+      new Request('http://localhost:5173/api/media', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'redteam-valid-png',
+          mimeType: 'image/png',
+          dataBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+        })
+      })
+    );
+    expect(pngUpload.status).toBe(201);
+
+    const pngGet = await handleApiRequest(new Request('http://localhost:5173/api/media/redteam-valid-png'));
+    expect(pngGet.status).toBe(200);
+    expect(pngGet.headers.get('X-Content-Type-Options')).toBe('nosniff');
+    expect(pngGet.headers.get('Content-Security-Policy')).toContain('sandbox');
+  });
+
+  it('serializes concurrent lesson creates and deletes without lost updates', async () => {
+    const creates = Array.from({ length: 20 }, (_, i) =>
+      handleApiRequest(
+        new Request('http://localhost:5173/api/lessons', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            lesson: {
+              id: `redteam-conc-${i}`,
+              title: `Concurrent ${i}`,
+              topic: 'tech',
+              sentences: [{ id: 's1', en: 'Hello world.', vi: 'Xin chào.' }]
+            }
+          })
+        })
+      )
+    );
+    const createResults = await Promise.all(creates);
+    expect(createResults.every((r) => r.status === 201)).toBe(true);
+
+    const deletes = Array.from({ length: 10 }, (_, i) =>
+      handleApiRequest(
+        new Request(`http://localhost:5173/api/lessons/redteam-conc-${i}`, {
+          method: 'DELETE'
+        })
+      )
+    );
+    const delResults = await Promise.all(deletes);
+    expect(delResults.every((r) => r.status === 200)).toBe(true);
+
+    const listRes = await handleApiRequest(new Request('http://localhost:5173/api/lessons'));
+    const listJson = await listRes.json();
+    const ids = new Set(listJson.lessons.map((l: any) => l.id));
+    for (let i = 0; i < 10; i++) expect(ids.has(`redteam-conc-${i}`)).toBe(false);
+    for (let i = 10; i < 20; i++) expect(ids.has(`redteam-conc-${i}`)).toBe(true);
+
+    // Clean up remaining 10
+    await Promise.all(
+      Array.from({ length: 10 }, (_, i) =>
+        handleApiRequest(
+          new Request(`http://localhost:5173/api/lessons/redteam-conc-${i + 10}`, { method: 'DELETE' })
+        )
+      )
+    );
+  });
 });

@@ -15,23 +15,239 @@ export interface ValidationResult {
 const SLUG_REGEX = /^[a-z0-9][a-z0-9-_]{1,80}$/;
 const ALLOWED_LAYOUTS: DiagramLayout[] = ['steps', 'mindmap', 'compare', 'cycle'];
 
-export function sanitizeSvg(rawSvg: string): string {
-  if (!rawSvg || typeof rawSvg !== 'string') return '';
-  return rawSvg
-    .replace(/<script[\s\S]*?>[\s\S]*?<\/script>/gi, '')
-    .replace(/<foreignObject[\s\S]*?>[\s\S]*?<\/foreignObject>/gi, '')
-    .replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/javascript\s*:/gi, '');
+export const ALLOWED_SVG_TAGS = new Set([
+  'svg',
+  'g',
+  'path',
+  'rect',
+  'circle',
+  'ellipse',
+  'line',
+  'polyline',
+  'polygon',
+  'text',
+  'tspan',
+  'defs',
+  'lineargradient',
+  'radialgradient',
+  'stop',
+  'title',
+  'desc',
+  'clippath',
+  'mask',
+  'pattern',
+  'marker',
+  'symbol'
+]);
+
+const STRIP_WITH_CONTENT_TAGS = new Set([
+  'script',
+  'style',
+  'foreignobject',
+  'iframe',
+  'object',
+  'embed',
+  'use',
+  'a',
+  'animate',
+  'set',
+  'image'
+]);
+
+export const ALLOWED_SVG_ATTRS = new Set([
+  'xmlns',
+  'xmlns:xlink',
+  'viewbox',
+  'width',
+  'height',
+  'x',
+  'y',
+  'x1',
+  'y1',
+  'x2',
+  'y2',
+  'cx',
+  'cy',
+  'r',
+  'rx',
+  'ry',
+  'dx',
+  'dy',
+  'd',
+  'points',
+  'transform',
+  'fill',
+  'fill-opacity',
+  'fill-rule',
+  'stroke',
+  'stroke-width',
+  'stroke-linecap',
+  'stroke-linejoin',
+  'stroke-dasharray',
+  'stroke-dashoffset',
+  'stroke-opacity',
+  'opacity',
+  'font-size',
+  'font-family',
+  'font-weight',
+  'font-style',
+  'text-anchor',
+  'dominant-baseline',
+  'letter-spacing',
+  'class',
+  'id',
+  'offset',
+  'stop-color',
+  'stop-opacity',
+  'gradientunits',
+  'gradienttransform',
+  'clip-path',
+  'mask',
+  'marker-end',
+  'marker-start',
+  'marker-mid',
+  'preserveaspectratio',
+  'style',
+  'href',
+  'xlink:href',
+  'aria-label',
+  'aria-hidden',
+  'role'
+]);
+
+export function decodeHtmlEntities(input: string): string {
+  if (!input) return '';
+  return input
+    .replace(/&#x([0-9a-f]+);?/gi, (_, hex) => {
+      const cp = parseInt(hex, 16);
+      return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+    })
+    .replace(/&#(\d+);?/g, (_, dec) => {
+      const cp = parseInt(dec, 10);
+      return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+    })
+    .replace(/&(colon|tab|newline|lt|gt|quot|apos|amp);/gi, (m, name) => {
+      switch (name.toLowerCase()) {
+        case 'colon': return ':';
+        case 'tab': return '\t';
+        case 'newline': return '\n';
+        case 'lt': return '<';
+        case 'gt': return '>';
+        case 'quot': return '"';
+        case 'apos': return "'";
+        case 'amp': return '&';
+        default: return m;
+      }
+    });
 }
 
-function isSafeMediaUrl(url: string): boolean {
-  const trimmed = url.trim();
+export function hasDangerousCssOrUri(val: string): boolean {
+  const decoded = decodeHtmlEntities(val);
+  const compact = decoded.replace(/[\s\u0000-\u001f\u007f]+/g, '').toLowerCase();
+  const hasExternalOrJsUrl = /url\s*\(\s*['"]?\s*(?!#)/i.test(decoded);
+  return (
+    compact.includes('javascript:') ||
+    compact.includes('vbscript:') ||
+    compact.includes('data:image/svg+xml') ||
+    hasExternalOrJsUrl ||
+    compact.includes('expression(')
+  );
+}
+
+export function findSvgThreats(rawSvg: string): string[] {
+  if (!rawSvg || typeof rawSvg !== 'string') return [];
+  const decoded = decodeHtmlEntities(rawSvg);
+  const compact = decoded.replace(/[\s\u0000-\u001f\u007f]+/g, '').toLowerCase();
+  const threats: string[] = [];
+
+  if (/<\s*script\b/i.test(decoded)) threats.push('<script>');
+  if (/<\s*foreignobject\b/i.test(decoded)) threats.push('<foreignObject>');
+  if (/<\s*iframe\b/i.test(decoded)) threats.push('<iframe>');
+  if (/<\s*(object|embed)\b/i.test(decoded)) threats.push('<object>/<embed>');
+  if (/<\s*use\b/i.test(decoded)) threats.push('<use>');
+  if (/<\s*style\b/i.test(decoded)) threats.push('<style>');
+  if (/<\s*a\b/i.test(decoded)) threats.push('<a>');
+  if (/(?:<[^>]*[\s/]|[\s/])on[a-z]+\s*=/i.test(decoded)) threats.push('event handler (on*)');
+  if (compact.includes('javascript:') || compact.includes('vbscript:')) threats.push('javascript:/vbscript: URI');
+  if (compact.includes('data:image/svg+xml')) threats.push('data:image/svg+xml URI');
+  if (/url\s*\(\s*['"]?\s*(?!#)/i.test(decoded) || compact.includes('expression(')) threats.push('CSS url()/expression()');
+
+  return threats;
+}
+
+function sanitizeSvgAttrs(rawAttrs: string): string {
+  if (!rawAttrs || !rawAttrs.trim()) return '';
+  const kept: string[] = [];
+  const attrRegex = /([a-zA-Z_:][\w:.-]*)\s*(?:=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+  let match: RegExpExecArray | null;
+  while ((match = attrRegex.exec(rawAttrs)) !== null) {
+    const name = match[1];
+    const lower = name.toLowerCase();
+    if (lower.startsWith('on')) continue;
+    if (!ALLOWED_SVG_ATTRS.has(lower)) continue;
+
+    const val = match[2] ?? match[3] ?? match[4] ?? '';
+    if (lower === 'href' || lower === 'xlink:href') {
+      const trimmed = decodeHtmlEntities(val).trim();
+      if (!trimmed.startsWith('#')) continue;
+    } else if (lower === 'style') {
+      if (hasDangerousCssOrUri(val)) continue;
+    } else if (hasDangerousCssOrUri(val)) {
+      continue;
+    }
+
+    const escaped = val.replace(/"/g, '&quot;');
+    kept.push(`${name}="${escaped}"`);
+  }
+  return kept.length ? ' ' + kept.join(' ') : '';
+}
+
+export function sanitizeSvg(rawSvg: string): string {
+  if (!rawSvg || typeof rawSvg !== 'string') return '';
+  let out = rawSvg;
+
+  // Strip dangerous container tags along with their inner content (loop handles nested obfuscation)
+  let prev = '';
+  const stripRegex = new RegExp(
+    `<\\s*(${Array.from(STRIP_WITH_CONTENT_TAGS).join('|')})\\b[^>]*>[\\s\\S]*?<\\/\\s*\\1\\s*>|<\\s*(${Array.from(STRIP_WITH_CONTENT_TAGS).join('|')})\\b[^>]*\\/?>`,
+    'gi'
+  );
+  while (out !== prev) {
+    prev = out;
+    out = out.replace(stripRegex, '');
+  }
+
+  // Filter remaining tags against strict allowlist and sanitize their attributes
+  out = out.replace(/<\/?\s*([a-zA-Z][\w:-]*)([^>]*)>/g, (full, tagName: string, rawAttrs: string) => {
+    const lower = tagName.toLowerCase();
+    if (!ALLOWED_SVG_TAGS.has(lower)) return '';
+    const isClosing = full.trimStart().startsWith('</');
+    if (isClosing) return `</${tagName}>`;
+    const selfClosing = /\/\s*>$/.test(full);
+    const cleanedAttrs = rawAttrs.replace(/\/\s*$/, '');
+    const safeAttrs = sanitizeSvgAttrs(cleanedAttrs);
+    return `<${tagName}${safeAttrs}${selfClosing ? ' /' : ''}>`;
+  });
+
+  return out.trim();
+}
+
+export function isSafeMediaUrl(url: string): boolean {
+  if (!url || typeof url !== 'string') return false;
+  const decoded = decodeHtmlEntities(url);
+  const trimmed = decoded.trim();
+  const compact = trimmed.replace(/[\s\u0000-\u001f\u007f]+/g, '').toLowerCase();
+  if (compact.startsWith('javascript:') || compact.startsWith('vbscript:') || compact.startsWith('//')) {
+    return false;
+  }
+  if (/^data:/i.test(compact)) {
+    return /^data:image\/(png|jpeg|webp|gif);base64,/i.test(compact);
+  }
   return (
     trimmed.startsWith('https://') ||
     trimmed.startsWith('http://') ||
     trimmed.startsWith('/api/media/') ||
-    trimmed.startsWith('/') ||
-    trimmed.startsWith('data:image/')
+    (trimmed.startsWith('/') && !trimmed.startsWith('//'))
   );
 }
 
@@ -171,12 +387,15 @@ export function validateLesson(
               field: `${prefix}.media.svg`,
               message: 'Media svg phải chứa thẻ <svg> hợp lệ.'
             });
-          } else if (/<script|on[a-z]+\s*=|javascript:/i.test(m.svg)) {
-            errors.push({
-              code: 'UNSAFE_SVG',
-              field: `${prefix}.media.svg`,
-              message: 'SVG không được chứa script, event handler hoặc javascript:.'
-            });
+          } else {
+            const threats = findSvgThreats(m.svg);
+            if (threats.length > 0) {
+              errors.push({
+                code: 'UNSAFE_SVG',
+                field: `${prefix}.media.svg`,
+                message: `SVG chứa thành phần không an toàn: ${threats.join(', ')}.`
+              });
+            }
           }
         } else {
           errors.push({

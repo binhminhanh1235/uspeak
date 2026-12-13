@@ -556,6 +556,8 @@ export async function handleApiRequest(request: Request, context: any = {}): Pro
           headers: {
             'Content-Type': 'image/svg+xml; charset=utf-8',
             'Cache-Control': 'public, max-age=31536000, immutable',
+            'X-Content-Type-Options': 'nosniff',
+            'Content-Security-Policy': "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox",
             ...CORS_HEADERS
           }
         });
@@ -566,6 +568,8 @@ export async function handleApiRequest(request: Request, context: any = {}): Pro
         headers: {
           'Content-Type': media.mimeType || 'image/png',
           'Cache-Control': 'public, max-age=31536000, immutable',
+          'X-Content-Type-Options': 'nosniff',
+          'Content-Security-Policy': "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox",
           ...CORS_HEADERS
         }
       });
