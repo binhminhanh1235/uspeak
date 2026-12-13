@@ -36,25 +36,20 @@ jobs:
         run: npm run verify
 
       - name: Deploy to EdgeOne Pages (if credentials configured)
-        if: ${{ secrets.EDGEONE_API_TOKEN != '' && secrets.EDGEONE_PROJECT_NAME != '' }}
         env:
           EDGEONE_API_TOKEN: ${{ secrets.EDGEONE_API_TOKEN }}
           EDGEONE_PROJECT_NAME: ${{ secrets.EDGEONE_PROJECT_NAME }}
-        run: npx edgeone pages deploy ./dist -n "$EDGEONE_PROJECT_NAME" -t "$EDGEONE_API_TOKEN"
-
-      - name: Write Deployment Summary
         run: |
-          echo "### uSpeak Build & Deploy Summary" >> $GITHUB_STEP_SUMMARY
-          echo "- Verification (\`npm run verify\`): **PASSED**" >> $GITHUB_STEP_SUMMARY
-          if [ -n "${{ secrets.EDGEONE_API_TOKEN }}" ]; then
-            echo "- EdgeOne Pages CLI Deploy: **Triggered**" >> $GITHUB_STEP_SUMMARY
+          if [ -n "$EDGEONE_API_TOKEN" ] && [ -n "$EDGEONE_PROJECT_NAME" ]; then
+            npx edgeone pages deploy ./dist -n "$EDGEONE_PROJECT_NAME" -t "$EDGEONE_API_TOKEN"
+            echo "EdgeOne Pages CLI Deploy: Triggered" >> $GITHUB_STEP_SUMMARY
           else
-            echo "- EdgeOne Pages CLI Deploy: **Skipped** (connect repo in EdgeOne Dashboard for zero-config auto-deploy on \`main\`)" >> $GITHUB_STEP_SUMMARY
+            echo "EdgeOne Pages CLI Deploy: Skipped (connect repo in EdgeOne Dashboard for zero-config auto-deploy on main)" >> $GITHUB_STEP_SUMMARY
           fi
 
   deploy-gh-pages-preview:
     name: Deploy Static Preview (GitHub Pages)
-    if: ${{ vars.ENABLE_GH_PAGES == 'true' }}
+    if: vars.ENABLE_GH_PAGES == 'true'
     needs: build-and-deploy-edgeone
     runs-on: ubuntu-latest
     environment:
