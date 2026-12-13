@@ -1,6 +1,7 @@
 let cachedVoices: SpeechSynthesisVoice[] = [];
 let duckingCallback: ((isActive: boolean) => void) | null = null;
 let fallbackTimer: any = null;
+let speechSeq = 0;
 
 export function registerTtsDuckingHook(cb: (isActive: boolean) => void) {
   duckingCallback = cb;
@@ -62,6 +63,7 @@ if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
 }
 
 export function stopSpeech() {
+  speechSeq += 1;
   if (fallbackTimer) {
     clearTimeout(fallbackTimer);
     fallbackTimer = null;
@@ -90,6 +92,7 @@ export async function speakText(
   }
 
   stopSpeech();
+  const mySeq = ++speechSeq;
 
   const rate = Math.max(0.5, Math.min(2.0, Number(options.rate) || 1.0));
   const hasSpeech = typeof window !== 'undefined' && 'speechSynthesis' in window;
@@ -98,6 +101,7 @@ export async function speakText(
     options.onStart?.();
     duckingCallback?.(true);
     fallbackTimer = setTimeout(() => {
+      if (mySeq !== speechSeq) return;
       duckingCallback?.(false);
       options.onEnd?.();
     }, estimateSpeechMs(text, rate));
@@ -108,6 +112,7 @@ export async function speakText(
   if (!voices || voices.length === 0) {
     voices = await getEnglishVoices();
   }
+  if (mySeq !== speechSeq) return;
 
   const utterance = new SpeechSynthesisUtterance(text);
   utterance.lang = 'en-US';
@@ -122,7 +127,14 @@ export async function speakText(
   }
   if (selected) utterance.voice = selected;
 
+  let started = false;
   let finished = false;
+  const startOnce = () => {
+    if (started || finished || mySeq !== speechSeq) return;
+    started = true;
+    duckingCallback?.(true);
+    options.onStart?.();
+  };
   const finishOnce = () => {
     if (finished) return;
     finished = true;
@@ -130,16 +142,17 @@ export async function speakText(
       clearTimeout(fallbackTimer);
       fallbackTimer = null;
     }
-    duckingCallback?.(false);
-    options.onEnd?.();
+    if (mySeq === speechSeq) {
+      duckingCallback?.(false);
+      options.onEnd?.();
+    }
   };
 
-  utterance.onstart = () => {
-    duckingCallback?.(true);
-    options.onStart?.();
-  };
+  utterance.onstart = startOnce;
 
   utterance.onboundary = (event: SpeechSynthesisEvent) => {
+    if (mySeq !== speechSeq) return;
+    if (!started) startOnce();
     if (typeof event.charIndex === 'number') {
       options.onWordBoundary?.(event.charIndex);
     }
@@ -148,13 +161,14 @@ export async function speakText(
   utterance.onend = finishOnce;
   utterance.onerror = finishOnce;
 
-  // Safety timeout in case headless or mobile browser stalls onend
+  // Safety timeout in case headless or mobile browser stalls onstart/onend
   const safetyMs = estimateSpeechMs(text, rate) + 3500;
-  fallbackTimer = setTimeout(finishOnce, safetyMs);
+  fallbackTimer = setTimeout(() => {
+    if (!started) startOnce();
+    finishOnce();
+  }, safetyMs);
 
   try {
-    options.onStart?.();
-    duckingCallback?.(true);
     window.speechSynthesis.speak(utterance);
   } catch {
     finishOnce();

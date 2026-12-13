@@ -19,6 +19,8 @@ class BackgroundMusicController {
   private masterGain: GainNode | null = null;
   private oscNodes: OscillatorNode[] = [];
   private htmlAudio: HTMLAudioElement | null = null;
+  private mediaSources = new WeakMap<HTMLAudioElement, MediaElementAudioSourceNode>();
+  private unlockListenerAttached = false;
   private isPlaying = false;
   private baseVolume = 0.18;
   private listeners = new Set<(playing: boolean) => void>();
@@ -65,6 +67,32 @@ class BackgroundMusicController {
     return this.audioCtx;
   }
 
+  private attachGestureResume() {
+    if (this.unlockListenerAttached || typeof window === 'undefined') return;
+    this.unlockListenerAttached = true;
+    const onGesture = () => {
+      this.unlockListenerAttached = false;
+      window.removeEventListener('pointerdown', onGesture, true);
+      window.removeEventListener('keydown', onGesture, true);
+      if (this.audioCtx && this.audioCtx.state === 'suspended') {
+        this.audioCtx.resume().then(() => {
+          if (this.oscNodes.length > 0) {
+            this.isPlaying = true;
+            this.emit();
+          }
+        }).catch(() => {});
+      }
+      if (this.htmlAudio && this.htmlAudio.paused) {
+        this.htmlAudio.play().then(() => {
+          this.isPlaying = true;
+          this.emit();
+        }).catch(() => {});
+      }
+    };
+    window.addEventListener('pointerdown', onGesture, true);
+    window.addEventListener('keydown', onGesture, true);
+  }
+
   private stopSources() {
     for (const osc of this.oscNodes) {
       try {
@@ -109,15 +137,40 @@ class BackgroundMusicController {
         osc.start();
         this.oscNodes.push(osc);
       });
-      this.isPlaying = true;
+      this.isPlaying = ctx.state === 'running';
+      if (!this.isPlaying) {
+        this.attachGestureResume();
+      }
       this.applyGainImmediate();
     } else if (typeof Audio !== 'undefined') {
       const audio = new Audio(this.currentTrack.file);
       audio.loop = true;
-      audio.volume = this.isDucked ? this.baseVolume * 0.2 : this.baseVolume;
-      audio.play().catch(() => {});
+      audio.crossOrigin = 'anonymous';
       this.htmlAudio = audio;
+
+      const ctx = this.ensureContext();
+      if (ctx && this.masterGain) {
+        try {
+          let src = this.mediaSources.get(audio);
+          if (!src) {
+            src = ctx.createMediaElementSource(audio);
+            this.mediaSources.set(audio, src);
+          }
+          src.connect(this.masterGain);
+        } catch {
+          audio.volume = this.isDucked ? this.baseVolume * 0.2 : this.baseVolume;
+        }
+      } else {
+        audio.volume = this.isDucked ? this.baseVolume * 0.2 : this.baseVolume;
+      }
+
+      this.applyGainImmediate();
       this.isPlaying = true;
+      audio.play().catch(() => {
+        this.isPlaying = false;
+        this.emit();
+        this.attachGestureResume();
+      });
     }
 
     this.emit();
