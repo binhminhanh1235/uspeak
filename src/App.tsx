@@ -949,6 +949,7 @@ export function App() {
         <>
           <DynamicMediaArea
             media={displayMedia}
+            canSwitchLesson={feedLessons.length > 1}
             onOpenLightbox={(m) => setLightboxMedia(m)}
             onSwipePrevLesson={handlePrevLesson}
             onSwipeNextLesson={handleNextLesson}
@@ -963,6 +964,7 @@ export function App() {
             blindListening={settings.blindListening}
             activeLookup={activeLookup}
             savedVocabKeys={savedVocabKeys}
+            canSwitchLesson={feedLessons.length > 1}
             onSelectSentence={(idx) => setActiveSentenceIdx(idx)}
             onTokenHoldLookup={handleTokenHoldLookup}
             onSwipePrevLesson={handlePrevLesson}

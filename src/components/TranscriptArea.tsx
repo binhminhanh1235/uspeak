@@ -6,6 +6,11 @@ import {
   normalizeWordKey,
   tokenizeSentenceFallback
 } from '../../shared/schema';
+import {
+  LessonSwipeDirection,
+  createWheelOverscrollTracker,
+  resolveSwipeDirection
+} from '../lib/device/gestures';
 import { ActiveTokenLookup } from './TokenPopover';
 
 interface TranscriptAreaProps {
@@ -17,6 +22,7 @@ interface TranscriptAreaProps {
   blindListening: boolean;
   activeLookup: ActiveTokenLookup | null;
   savedVocabKeys: Set<string>;
+  canSwitchLesson?: boolean;
   onSelectSentence: (idx: number) => void;
   onTokenHoldLookup: (lookup: ActiveTokenLookup) => void;
   onSwipePrevLesson: () => void;
@@ -32,6 +38,7 @@ export function TranscriptArea({
   blindListening,
   activeLookup,
   savedVocabKeys,
+  canSwitchLesson = true,
   onSelectSentence,
   onTokenHoldLookup,
   onSwipePrevLesson,
@@ -47,12 +54,28 @@ export function TranscriptArea({
   });
   const [poppingEntry, setPoppingEntry] = useState<{ sentence: LessonSentence; key: string } | null>(null);
   const [pushingInIdx, setPushingInIdx] = useState<number | null>(null);
-  const pointerOriginRef = useRef<{ x: number; y: number; triggered: boolean } | null>(null);
-  const overscrollRef = useRef<{ startY: number; edge: 'top' | 'bottom' | null }>({
+  const pointerOriginRef = useRef<{ x: number; y: number; triggered: boolean; moved: boolean } | null>(null);
+  const overscrollRef = useRef<{
+    active: boolean;
+    source: 'touch' | 'mouse' | null;
+    startX: number;
+    startY: number;
+    atTop: boolean;
+    atBottom: boolean;
+    moved: boolean;
+  }>({
+    active: false,
+    source: null,
+    startX: 0,
     startY: 0,
-    edge: null
+    atTop: false,
+    atBottom: false,
+    moved: false
   });
-  const [pullHint, setPullHint] = useState<'prev' | 'next' | null>(null);
+  const pullHintRef = useRef<LessonSwipeDirection | null>(null);
+  const suppressClickUntilRef = useRef<number>(0);
+  const wheelTrackerRef = useRef(createWheelOverscrollTracker());
+  const [pullHint, setPullHint] = useState<LessonSwipeDirection | null>(null);
   const [revealedBlindIds, setRevealedBlindIds] = useState<Set<string>>(new Set());
 
   useEffect(() => {
@@ -131,7 +154,7 @@ export function TranscriptArea({
   ) => {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
     const targetEl = e.currentTarget as HTMLElement;
-    pointerOriginRef.current = { x: e.clientX, y: e.clientY, triggered: false };
+    pointerOriginRef.current = { x: e.clientX, y: e.clientY, triggered: false, moved: false };
 
     clearHoldTimer();
     holdTimerRef.current = setTimeout(() => {
@@ -193,56 +216,146 @@ export function TranscriptArea({
   };
 
   const handleTokenPointerMove = (e: PointerEvent) => {
-    if (!pointerOriginRef.current || !holdTimerRef.current) return;
+    if (!pointerOriginRef.current) return;
     const dx = Math.abs(e.clientX - pointerOriginRef.current.x);
     const dy = Math.abs(e.clientY - pointerOriginRef.current.y);
     if (dx > 10 || dy > 10) {
       clearHoldTimer();
+      pointerOriginRef.current.moved = true;
     }
   };
 
   const handleTokenPointerEnd = (e: PointerEvent, sentenceIdx: number) => {
     clearHoldTimer();
     const wasTriggered = pointerOriginRef.current?.triggered;
+    const wasMoved = pointerOriginRef.current?.moved;
     pointerOriginRef.current = null;
     if (wasTriggered) {
       e.stopPropagation();
+      return;
+    }
+    if (wasMoved || Date.now() < suppressClickUntilRef.current) {
       return;
     }
     // Quick tap selects sentence
     onSelectSentence(sentenceIdx);
   };
 
-  // Overscroll / Pull-to-Switch handlers
-  const handleContainerPointerDown = (e: PointerEvent) => {
-    const el = containerRef.current;
-    if (!el) return;
-    const atTop = el.scrollTop <= 1;
-    const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 2;
-    overscrollRef.current = {
-      startY: e.clientY,
-      edge: atTop ? 'top' : atBottom ? 'bottom' : null
-    };
-  };
-
-  const handleContainerPointerMove = (e: PointerEvent) => {
-    const { startY, edge } = overscrollRef.current;
-    if (!edge) return;
-    const dy = e.clientY - startY;
-    if (edge === 'top' && dy > 72) {
-      setPullHint('next'); // Swipe Down -> Next Lesson
-    } else if (edge === 'bottom' && dy < -72) {
-      setPullHint('prev'); // Swipe Up -> Previous Lesson
-    } else {
-      setPullHint(null);
+  // Overscroll / Pull-to-Switch handlers (touch + mouse drag + wheel)
+  const setHint = (next: LessonSwipeDirection | null) => {
+    if (pullHintRef.current !== next) {
+      pullHintRef.current = next;
+      setPullHint(next);
     }
   };
 
-  const handleContainerPointerUp = () => {
-    if (pullHint === 'next') onSwipeNextLesson();
-    else if (pullHint === 'prev') onSwipePrevLesson();
-    overscrollRef.current.edge = null;
-    setPullHint(null);
+  const getScrollEdges = () => {
+    const el = containerRef.current;
+    if (!el) return { atTop: true, atBottom: true };
+    return {
+      atTop: el.scrollTop <= 1,
+      atBottom: el.scrollTop + el.clientHeight >= el.scrollHeight - 2
+    };
+  };
+
+  const beginDrag = (source: 'touch' | 'mouse', x: number, y: number) => {
+    const { atTop, atBottom } = getScrollEdges();
+    overscrollRef.current = {
+      active: true,
+      source,
+      startX: x,
+      startY: y,
+      atTop,
+      atBottom,
+      moved: false
+    };
+    setHint(null);
+  };
+
+  const moveDrag = (source: 'touch' | 'mouse', x: number, y: number) => {
+    const state = overscrollRef.current;
+    if (!state.active || state.source !== source) return;
+    const dx = x - state.startX;
+    const dy = y - state.startY;
+    if (Math.abs(dx) > 10 || Math.abs(dy) > 10) {
+      state.moved = true;
+    }
+    if (!canSwitchLesson) {
+      setHint(null);
+      return;
+    }
+    setHint(resolveSwipeDirection(dy, dx, state.atTop, state.atBottom, 64));
+  };
+
+  const endDrag = (source: 'touch' | 'mouse') => {
+    const state = overscrollRef.current;
+    if (!state.active || state.source !== source) return;
+    const hint = pullHintRef.current;
+    const moved = state.moved;
+    overscrollRef.current.active = false;
+    overscrollRef.current.source = null;
+    setHint(null);
+    if (moved || hint) {
+      suppressClickUntilRef.current = Date.now() + 260;
+    }
+    if (hint === 'next') onSwipeNextLesson();
+    else if (hint === 'prev') onSwipePrevLesson();
+  };
+
+  const cancelDrag = () => {
+    overscrollRef.current.active = false;
+    overscrollRef.current.source = null;
+    setHint(null);
+  };
+
+  const handleContainerTouchStart = (e: TouchEvent) => {
+    if (e.touches.length === 1) {
+      beginDrag('touch', e.touches[0].clientX, e.touches[0].clientY);
+    }
+  };
+
+  const handleContainerTouchMove = (e: TouchEvent) => {
+    if (e.touches.length === 1) {
+      moveDrag('touch', e.touches[0].clientX, e.touches[0].clientY);
+    }
+  };
+
+  const handleContainerTouchEnd = () => {
+    endDrag('touch');
+  };
+
+  const handleContainerPointerDown = (e: PointerEvent) => {
+    if (e.pointerType === 'touch' || e.button !== 0) return;
+    beginDrag('mouse', e.clientX, e.clientY);
+  };
+
+  const handleContainerPointerMove = (e: PointerEvent) => {
+    if (e.pointerType === 'touch') return;
+    moveDrag('mouse', e.clientX, e.clientY);
+  };
+
+  const handleContainerPointerUp = (e: PointerEvent) => {
+    if (e.pointerType === 'touch') return;
+    endDrag('mouse');
+  };
+
+  const handleContainerPointerCancel = (e: PointerEvent) => {
+    if (e.pointerType === 'touch') return;
+    cancelDrag();
+  };
+
+  const handleContainerWheel = (e: WheelEvent) => {
+    if (!canSwitchLesson) return;
+    const { atTop, atBottom } = getScrollEdges();
+    const dir = wheelTrackerRef.current.handleWheel(
+      e.deltaY,
+      e.deltaX,
+      e.ctrlKey,
+      atTop,
+      atBottom
+    );
+    if (dir === 'next') onSwipeNextLesson();
+    else if (dir === 'prev') onSwipePrevLesson();
   };
 
   const toggleRevealBlind = (e: Event, sentenceId: string) => {
@@ -261,14 +374,21 @@ export function TranscriptArea({
       ref={containerRef}
       className="transcript-area"
       data-testid="transcript-area"
+      onTouchStart={handleContainerTouchStart}
+      onTouchMove={handleContainerTouchMove}
+      onTouchEnd={handleContainerTouchEnd}
+      onTouchCancel={cancelDrag}
       onPointerDown={handleContainerPointerDown}
       onPointerMove={handleContainerPointerMove}
       onPointerUp={handleContainerPointerUp}
-      onPointerCancel={handleContainerPointerUp}
+      onPointerCancel={handleContainerPointerCancel}
+      onWheel={handleContainerWheel}
     >
       {pullHint && (
-        <div className={`pull-switch-pill ${pullHint}`}>
-          {pullHint === 'next' ? '↓ Thả để sang bài tiếp theo' : '↑ Thả để lùi bài trước'}
+        <div className="pull-switch-anchor" aria-hidden="true">
+          <div className={`pull-switch-pill ${pullHint}`} data-testid="pull-switch-pill">
+            {pullHint === 'next' ? '↑ Thả để sang bài tiếp theo' : '↓ Thả để lùi bài trước'}
+          </div>
         </div>
       )}
 
@@ -331,7 +451,10 @@ export function TranscriptArea({
                 isPushingIn ? 'sentence-pushing-in' : ''
               }`}
               data-testid={`sentence-${sentence.id}`}
-              onClick={() => onSelectSentence(sIdx)}
+              onClick={() => {
+                if (Date.now() < suppressClickUntilRef.current) return;
+                onSelectSentence(sIdx);
+              }}
             >
               <div className="sentence-en">
                 {tokens.map((tok, tIdx) => {

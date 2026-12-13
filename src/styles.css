@@ -209,6 +209,7 @@ select {
   border: 1px solid var(--border);
   overflow: hidden;
   cursor: pointer;
+  touch-action: pan-x;
 }
 
 .media-stage {
@@ -422,12 +423,20 @@ select {
   overscroll-behavior-y: contain;
 }
 
-.pull-switch-pill {
+.pull-switch-anchor {
   position: sticky;
   top: 6px;
   z-index: 15;
-  margin: 0 auto 10px;
+  height: 0;
+  overflow: visible;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.pull-switch-pill {
   width: fit-content;
+  height: fit-content;
   padding: 6px 14px;
   border-radius: 999px;
   background: var(--accent);
