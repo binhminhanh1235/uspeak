@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { tokenizeSentenceFallback } from '../shared/schema';
+import { resolveStickyLessonMedia, tokenizeSentenceFallback } from '../shared/schema';
 import { STARTER_LESSONS } from '../shared/starter-lessons';
 import { sanitizeSvg, validateLesson } from '../shared/validator';
 
@@ -35,6 +35,68 @@ describe('uSpeak Lesson Validator & Sanitizer', () => {
   it('provides fallback tokenization when tokens are omitted', () => {
     const tokens = tokenizeSentenceFallback('Simple as that.');
     expect(tokens.map((t) => t.text)).toEqual(['Simple', 'as', 'that.']);
+  });
+
+  it('reconciles partial tokens with sentence.en without dropping any words', () => {
+    const tr1 = tokenizeSentenceFallback(
+      'Excuse me, could you point me toward the international departures gate?',
+      [
+        { text: 'Excuse me,', meaning: 'Xin lỗi', ipa: '/ɪkˈskjuːz miː/' },
+        { text: 'point me toward', meaning: 'chỉ giúp mình về hướng', ipa: '/pɔɪnt miː təˈwɔːrd/' },
+        { text: 'departures gate?', meaning: 'cổng khởi hành', ipa: '/dɪˈpɑːr.tʃərz ɡeɪt/' }
+      ]
+    );
+    expect(tr1.map((t) => t.text).join(' ')).toBe(
+      'Excuse me, could you point me toward the international departures gate?'
+    );
+    expect(tr1.find((t) => t.text === 'point me toward')?.ipa).toBe('/pɔɪnt miː təˈwɔːrd/');
+
+    // Word-boundary safety: "to" should not match inside "toward" or "in" inside "window"
+    const boundary = tokenizeSentenceFallback('Point me toward a window seat in the cabin.', [
+      { text: 'to', meaning: 'đến' },
+      { text: 'in', meaning: 'ở trong' }
+    ]);
+    expect(boundary.map((t) => t.text).join(' ')).toBe('Point me toward a window seat in the cabin.');
+    expect(boundary.find((t) => t.text === 'in')?.meaning).toBe('ở trong');
+    expect(boundary.some((t) => t.text === 'to')).toBe(false);
+
+    // Trailing punctuation not included in curated token should attach cleanly
+    const punct = tokenizeSentenceFallback('Yes, indeed!', [{ text: 'Yes', meaning: 'Vâng' }]);
+    expect(punct.map((t) => t.text)).toEqual(['Yes,', 'indeed!']);
+  });
+
+  it('preserves 100% of words across all 6 starter lessons when tokenized', () => {
+    for (const lesson of STARTER_LESSONS) {
+      for (const s of lesson.sentences) {
+        const tokens = tokenizeSentenceFallback(s.en, s.tokens);
+        expect(tokens.map((t) => t.text).join(' ')).toBe(s.en.trim());
+      }
+    }
+  });
+
+  it('keeps sticky lesson media across null-media sentences and collapses only when lesson has zero media', () => {
+    const airport = STARTER_LESSONS.find((l) => l.id === 'lesson-06-airport-travel')!;
+    expect(resolveStickyLessonMedia(airport.sentences, 0)?.type).toBe('diagram');
+    expect(resolveStickyLessonMedia(airport.sentences, 1)?.type).toBe('diagram');
+    expect(resolveStickyLessonMedia(airport.sentences, 2)?.type).toBe('diagram');
+
+    const ted = STARTER_LESSONS.find((l) => l.id === 'lesson-01-building-myself')!;
+    // s4 & s5 have media: null -> should stick to s3's compare diagram; s6 switches to cycle diagram
+    expect((resolveStickyLessonMedia(ted.sentences, 3) as any)?.diagram?.layout).toBe('compare');
+    expect((resolveStickyLessonMedia(ted.sentences, 4) as any)?.diagram?.layout).toBe('compare');
+    expect((resolveStickyLessonMedia(ted.sentences, 5) as any)?.diagram?.layout).toBe('cycle');
+
+    // Lesson with zero media returns null
+    const coffee = STARTER_LESSONS.find((l) => l.id === 'lesson-04-coffee-smalltalk')!;
+    expect(resolveStickyLessonMedia(coffee.sentences, 0)).toBeNull();
+    expect(resolveStickyLessonMedia(coffee.sentences, 2)).toBeNull();
+
+    // Forward fallback if first sentence has media: null but later sentence has media
+    const laterMediaLesson = [
+      { id: 'a', en: 'First.', vi: 'Một.', media: null },
+      { id: 'b', en: 'Second.', vi: 'Hai.', media: { type: 'image' as const, url: 'https://example.com/a.png' } }
+    ];
+    expect(resolveStickyLessonMedia(laterMediaLesson, 0)?.type).toBe('image');
   });
 
   it('blocks SVG XSS bypass vectors and data:image/svg+xml URLs while preserving valid diagrams', () => {

@@ -9,6 +9,7 @@ import {
   StudyState,
   TopicInfo,
   normalizeWordKey,
+  resolveStickyLessonMedia,
   tokenizeSentenceFallback
 } from '../shared/schema';
 import { STARTER_LESSONS } from '../shared/starter-lessons';
@@ -63,6 +64,7 @@ export function App() {
   const [currentLessonId, setCurrentLessonId] = useState<string>(STARTER_LESSONS[0].id);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [activeSentenceIdx, setActiveSentenceIdx] = useState<number>(0);
+  const [replayNonce, setReplayNonce] = useState<number>(0);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [karaokeTokenIdx, setKaraokeTokenIdx] = useState<number>(-1);
 
@@ -214,6 +216,10 @@ export function App() {
   autoNextLessonRef.current = settings.autoNextLesson;
 
   const activeSentence = currentLesson.sentences[activeSentenceIdx] || currentLesson.sentences[0];
+  const displayMedia = useMemo(
+    () => resolveStickyLessonMedia(currentLesson.sentences, activeSentenceIdx),
+    [currentLesson.sentences, activeSentenceIdx]
+  );
   const isLessonSaved = studyState.savedLessonIds.includes(currentLesson.id);
   const lessonVocabCount = useMemo(
     () => studyState.vocab.filter((v) => v.lessonId === currentLesson.id).length,
@@ -322,10 +328,9 @@ export function App() {
             releaseWakeLock();
           }
         } else {
-          // Loop back to start of lesson or pause cleanly
+          // Auto-replay lesson from sentence 0 when Auto-Next is OFF
           setActiveSentenceIdx(0);
-          setIsPlaying(false);
-          releaseWakeLock();
+          setReplayNonce((n) => n + 1);
         }
       };
 
@@ -400,6 +405,7 @@ export function App() {
   }, [
     isPlaying,
     activeSentenceIdx,
+    replayNonce,
     currentLesson.id,
     settings.ttsEnabled,
     settings.ttsRate,
@@ -942,7 +948,7 @@ export function App() {
       ) : (
         <>
           <DynamicMediaArea
-            media={activeSentence?.media}
+            media={displayMedia}
             onOpenLightbox={(m) => setLightboxMedia(m)}
             onSwipePrevLesson={handlePrevLesson}
             onSwipeNextLesson={handleNextLesson}
@@ -951,6 +957,7 @@ export function App() {
           <TranscriptArea
             lesson={currentLesson}
             activeSentenceIdx={activeSentenceIdx}
+            replayNonce={replayNonce}
             activeKaraokeTokenIdx={karaokeTokenIdx}
             isPlaying={isPlaying}
             blindListening={settings.blindListening}

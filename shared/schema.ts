@@ -164,15 +164,89 @@ export function normalizeWordKey(text: string): string {
     .trim();
 }
 
-export function tokenizeSentenceFallback(en: string, existingTokens?: LessonToken[]): LessonToken[] {
-  if (Array.isArray(existingTokens) && existingTokens.length > 0) {
-    return existingTokens;
-  }
-  const parts = en.trim().split(/\s+/).filter(Boolean);
+function splitGapToTokens(segment: string): LessonToken[] {
+  const parts = segment.trim().split(/\s+/).filter(Boolean);
   return parts.map((word) => ({
     text: word,
     meaning: 'Nhấn giữ để xem hoặc lưu từ này',
     ipa: undefined,
     pos: undefined
   }));
+}
+
+function findTokenMatch(lower: string, needleLower: string, fromIdx: number): number {
+  if (!needleLower) return -1;
+  const startsWord = /[a-z0-9]/.test(needleLower[0]);
+  const endsWord = /[a-z0-9]/.test(needleLower[needleLower.length - 1]);
+  let pos = fromIdx;
+  while (pos < lower.length) {
+    const idx = lower.indexOf(needleLower, pos);
+    if (idx === -1) return -1;
+    const end = idx + needleLower.length;
+    const leftOk = !startsWord || idx === 0 || !/[a-z0-9]/.test(lower[idx - 1]);
+    const rightOk = !endsWord || end === lower.length || !/[a-z0-9]/.test(lower[end]);
+    if (leftOk && rightOk) return idx;
+    pos = idx + 1;
+  }
+  return -1;
+}
+
+export function tokenizeSentenceFallback(en: string, existingTokens?: LessonToken[]): LessonToken[] {
+  const text = (en || '').trim();
+  if (!text) return [];
+  if (!Array.isArray(existingTokens) || existingTokens.length === 0) {
+    return splitGapToTokens(text);
+  }
+
+  const lower = text.toLowerCase();
+  const result: LessonToken[] = [];
+  let cursor = 0;
+  let matchedCount = 0;
+
+  const appendGap = (gap: string) => {
+    if (!gap) return;
+    let remaining = gap;
+    if (result.length > 0 && !/^\s/.test(remaining)) {
+      const m = remaining.match(/^([.,!?;:]+)(?=\s|$)/);
+      if (m) {
+        const last = result[result.length - 1];
+        result[result.length - 1] = { ...last, text: last.text + m[1] };
+        remaining = remaining.slice(m[1].length);
+      }
+    }
+    const gapTokens = splitGapToTokens(remaining);
+    if (gapTokens.length > 0) result.push(...gapTokens);
+  };
+
+  for (const tok of existingTokens) {
+    const needle = (tok?.text || '').trim();
+    if (!needle) continue;
+    const found = findTokenMatch(lower, needle.toLowerCase(), cursor);
+    if (found === -1) continue;
+    appendGap(text.slice(cursor, found));
+    result.push({ ...tok, text: text.slice(found, found + needle.length) });
+    cursor = found + needle.length;
+    matchedCount += 1;
+  }
+
+  if (matchedCount === 0) {
+    return splitGapToTokens(text);
+  }
+  appendGap(text.slice(cursor));
+  return result;
+}
+
+export function resolveStickyLessonMedia(
+  sentences: LessonSentence[],
+  activeIdx: number
+): SentenceMedia | null {
+  if (!Array.isArray(sentences) || sentences.length === 0) return null;
+  const idx = Math.max(0, Math.min(activeIdx, sentences.length - 1));
+  for (let i = idx; i >= 0; i--) {
+    if (sentences[i]?.media) return sentences[i].media || null;
+  }
+  for (let i = idx + 1; i < sentences.length; i++) {
+    if (sentences[i]?.media) return sentences[i].media || null;
+  }
+  return null;
 }

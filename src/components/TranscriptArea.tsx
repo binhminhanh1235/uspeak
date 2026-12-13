@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import {
   Lesson,
+  LessonSentence,
   LessonToken,
   normalizeWordKey,
   tokenizeSentenceFallback
@@ -10,6 +11,7 @@ import { ActiveTokenLookup } from './TokenPopover';
 interface TranscriptAreaProps {
   lesson: Lesson;
   activeSentenceIdx: number;
+  replayNonce?: number;
   activeKaraokeTokenIdx: number;
   isPlaying: boolean;
   blindListening: boolean;
@@ -24,6 +26,7 @@ interface TranscriptAreaProps {
 export function TranscriptArea({
   lesson,
   activeSentenceIdx,
+  replayNonce = 0,
   activeKaraokeTokenIdx,
   isPlaying,
   blindListening,
@@ -35,8 +38,15 @@ export function TranscriptArea({
   onSwipeNextLesson
 }: TranscriptAreaProps) {
   const containerRef = useRef<HTMLDivElement>(null);
-  const sentenceRefs = useRef<Map<number, HTMLDivElement>>(new Map());
   const holdTimerRef = useRef<any>(null);
+  const animTimerRef = useRef<any>(null);
+  const prevNavRef = useRef<{ lessonId: string; idx: number; replayNonce: number }>({
+    lessonId: lesson.id,
+    idx: activeSentenceIdx,
+    replayNonce
+  });
+  const [poppingEntry, setPoppingEntry] = useState<{ sentence: LessonSentence; key: string } | null>(null);
+  const [pushingInIdx, setPushingInIdx] = useState<number | null>(null);
   const pointerOriginRef = useRef<{ x: number; y: number; triggered: boolean } | null>(null);
   const overscrollRef = useRef<{ startY: number; edge: 'top' | 'bottom' | null }>({
     startY: 0,
@@ -50,11 +60,62 @@ export function TranscriptArea({
   }, [lesson.id]);
 
   useEffect(() => {
-    const el = sentenceRefs.current.get(activeSentenceIdx);
-    if (el && typeof el.scrollIntoView === 'function') {
-      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    const prev = prevNavRef.current;
+    if (animTimerRef.current) {
+      clearTimeout(animTimerRef.current);
+      animTimerRef.current = null;
     }
-  }, [activeSentenceIdx, lesson.id]);
+
+    if (lesson.id !== prev.lessonId) {
+      setPoppingEntry(null);
+      setPushingInIdx(null);
+      if (containerRef.current) containerRef.current.scrollTop = 0;
+    } else if (activeSentenceIdx > prev.idx) {
+      const poppedSentence = lesson.sentences[prev.idx];
+      if (poppedSentence) {
+        setPoppingEntry({ sentence: poppedSentence, key: `${lesson.id}-${prev.idx}-${Date.now()}` });
+      }
+      setPushingInIdx(null);
+      if (containerRef.current) {
+        containerRef.current.scrollTo?.({ top: 0, behavior: 'smooth' });
+      }
+      animTimerRef.current = setTimeout(() => {
+        setPoppingEntry(null);
+        animTimerRef.current = null;
+      }, 280);
+    } else if (replayNonce > prev.replayNonce && prev.idx === lesson.sentences.length - 1) {
+      const poppedSentence = lesson.sentences[prev.idx];
+      if (poppedSentence) {
+        setPoppingEntry({ sentence: poppedSentence, key: `${lesson.id}-${prev.idx}-replay-${Date.now()}` });
+      }
+      setPushingInIdx(null);
+      if (containerRef.current) {
+        containerRef.current.scrollTo?.({ top: 0, behavior: 'smooth' });
+      }
+      animTimerRef.current = setTimeout(() => {
+        setPoppingEntry(null);
+        animTimerRef.current = null;
+      }, 280);
+    } else if (activeSentenceIdx < prev.idx) {
+      setPoppingEntry(null);
+      setPushingInIdx(activeSentenceIdx);
+      if (containerRef.current) {
+        containerRef.current.scrollTo?.({ top: 0, behavior: 'smooth' });
+      }
+      animTimerRef.current = setTimeout(() => {
+        setPushingInIdx(null);
+        animTimerRef.current = null;
+      }, 240);
+    }
+
+    prevNavRef.current = { lessonId: lesson.id, idx: activeSentenceIdx, replayNonce };
+    return () => {
+      if (animTimerRef.current) {
+        clearTimeout(animTimerRef.current);
+        animTimerRef.current = null;
+      }
+    };
+  }, [lesson.id, lesson.sentences, activeSentenceIdx, replayNonce]);
 
   const clearHoldTimer = () => {
     if (holdTimerRef.current) {
@@ -211,20 +272,64 @@ export function TranscriptArea({
         </div>
       )}
 
-      <div className="transcript-list">
-        {lesson.sentences.map((sentence, sIdx) => {
-          const isActive = sIdx === activeSentenceIdx;
+      {activeSentenceIdx > 0 && (
+        <div className="stack-progress-bar" data-testid="stack-progress-bar">
+          <button
+            type="button"
+            className="stack-undo-btn"
+            onClick={() => onSelectSentence(Math.max(0, activeSentenceIdx - 1))}
+            data-testid="stack-undo-btn"
+          >
+            ↩ Câu trước
+            <span className="stack-done-count">
+              ({activeSentenceIdx}/{lesson.sentences.length} đã xong)
+            </span>
+          </button>
+          <button
+            type="button"
+            className="stack-reset-btn"
+            onClick={() => onSelectSentence(0)}
+            data-testid="stack-reset-btn"
+          >
+            ↺ Từ đầu
+          </button>
+        </div>
+      )}
+
+      <div className="transcript-list sentence-stack">
+        {poppingEntry && (
+          <div
+            key={poppingEntry.key}
+            className="sentence-block sentence-popping-out"
+            aria-hidden="true"
+            data-testid="sentence-popping-out"
+          >
+            <div className="sentence-en">
+              {tokenizeSentenceFallback(poppingEntry.sentence.en, poppingEntry.sentence.tokens).map(
+                (tok, tIdx) => (
+                  <span key={`pop-${tIdx}`} className="token-span">
+                    {tok.text}{' '}
+                  </span>
+                )
+              )}
+            </div>
+            <div className="sentence-vi">{poppingEntry.sentence.vi}</div>
+          </div>
+        )}
+
+        {lesson.sentences.slice(activeSentenceIdx).map((sentence, offset) => {
+          const sIdx = activeSentenceIdx + offset;
+          const isActive = offset === 0;
+          const isPushingIn = pushingInIdx === sIdx;
           const tokens = tokenizeSentenceFallback(sentence.en, sentence.tokens);
           const isViBlurred = blindListening && !revealedBlindIds.has(sentence.id);
 
           return (
             <div
               key={sentence.id}
-              ref={(el) => {
-                if (el) sentenceRefs.current.set(sIdx, el);
-                else sentenceRefs.current.delete(sIdx);
-              }}
-              className={`sentence-block ${isActive ? 'active' : ''}`}
+              className={`sentence-block ${isActive ? 'active stack-top' : 'stack-upcoming'} ${
+                isPushingIn ? 'sentence-pushing-in' : ''
+              }`}
               data-testid={`sentence-${sentence.id}`}
               onClick={() => onSelectSentence(sIdx)}
             >

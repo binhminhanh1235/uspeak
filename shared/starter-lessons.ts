@@ -324,6 +324,7 @@ export const STARTER_LESSONS: Lesson[] = [
         tokens: [
           { text: 'Sure thing!', meaning: 'Chắc chắn rồi / Được ngay', ipa: '/ʃʊr θɪŋ/', pos: 'idiom' },
           { text: 'Would you like', meaning: 'Bạn có muốn', ipa: '/wʊd juː laɪk/', pos: 'phrase' },
+          { text: 'that', meaning: 'ly đó / nó', ipa: '/ðæt/', pos: 'pron' },
           { text: 'lightly sweetened?', meaning: 'ngọt nhẹ / ít đường', ipa: '/ˈlaɪt.li ˈswiː.tənd/', pos: 'adj' }
         ]
       },
@@ -333,6 +334,7 @@ export const STARTER_LESSONS: Lesson[] = [
         vi: 'Có, chỉ cần nửa đường là vừa đẹp với mình rồi.',
         media: null,
         tokens: [
+          { text: 'Yes, just', meaning: 'Vâng, chỉ cần', ipa: '/jes dʒʌst/', pos: 'phrase' },
           { text: 'half sweet', meaning: 'nửa độ ngọt / 50% đường', ipa: '/hæf swiːt/', pos: 'phrase' },
           { text: 'is perfect for me.', meaning: 'là vừa hoàn hảo với mình', ipa: '/ɪz ˈpɜːr.fɪkt fɔːr miː/', pos: 'phrase' }
         ]
@@ -390,6 +392,7 @@ export const STARTER_LESSONS: Lesson[] = [
         vi: 'Mình rất đánh giá cao cách bạn đặt vấn đề của khách hàng thật rõ ràng.',
         media: null,
         tokens: [
+          { text: 'I', meaning: 'Mình', ipa: '/aɪ/', pos: 'pron' },
           { text: 'really appreciated', meaning: 'rất trân trọng / đánh giá cao', ipa: '/ˈrɪə.li əˈpriː.ʃi.eɪ.tɪd/', pos: 'v' },
           { text: 'how clearly', meaning: 'cách ... rõ ràng đến thế nào', ipa: '/haʊ ˈklɪr.li/', pos: 'adv' },
           { text: 'you framed', meaning: 'bạn đóng khung / trình bày', ipa: '/juː freɪmd/', pos: 'v' },
@@ -403,8 +406,10 @@ export const STARTER_LESSONS: Lesson[] = [
         media: null,
         tokens: [
           { text: 'One small tweak:', meaning: 'Một chỉnh sửa nhỏ', ipa: '/wʌn smɔːl twiːk/', pos: 'n' },
+          { text: 'could we', meaning: 'chúng ta có thể', ipa: '/kʊd wiː/', pos: 'phrase' },
           { text: 'lead with', meaning: 'mở đầu bằng', ipa: '/liːd wɪð/', pos: 'phrasal v' },
-          { text: 'the key metric', meaning: 'chỉ số cốt lõi', ipa: '/ðə kiː ˈmet.rɪk/', pos: 'n' }
+          { text: 'the key metric', meaning: 'chỉ số cốt lõi', ipa: '/ðə kiː ˈmet.rɪk/', pos: 'n' },
+          { text: 'on slide one?', meaning: 'ở trang đầu tiên không?', ipa: '/ɒn slaɪd wʌn/', pos: 'phrase' }
         ]
       }
     ]
@@ -441,7 +446,9 @@ export const STARTER_LESSONS: Lesson[] = [
         },
         tokens: [
           { text: 'Excuse me,', meaning: 'Xin lỗi (lịch sự mở lời)', ipa: '/ɪkˈskjuːz miː/', pos: 'phrase' },
+          { text: 'could you', meaning: 'bạn có thể', ipa: '/kʊd juː/', pos: 'phrase' },
           { text: 'point me toward', meaning: 'chỉ giúp mình về hướng', ipa: '/pɔɪnt miː təˈwɔːrd/', pos: 'phrase' },
+          { text: 'the international', meaning: 'quốc tế', ipa: '/ði ˌɪn.tərˈnæʃ.ən.əl/', pos: 'adj' },
           { text: 'departures gate?', meaning: 'cổng khởi hành', ipa: '/dɪˈpɑːr.tʃərz ɡeɪt/', pos: 'n' }
         ]
       },
@@ -452,8 +459,10 @@ export const STARTER_LESSONS: Lesson[] = [
         media: null,
         tokens: [
           { text: 'Is it possible to', meaning: 'Có khả thi / được không nếu', ipa: '/ɪz ɪt ˈpɑː.sə.bəl tuː/', pos: 'phrase' },
+          { text: 'get', meaning: 'nhận / lấy được', ipa: '/ɡet/', pos: 'v' },
           { text: 'a window seat', meaning: 'ghế cạnh cửa sổ', ipa: '/ə ˈwɪn.doʊ siːt/', pos: 'n' },
-          { text: 'near the front', meaning: 'ở gần phía trước', ipa: '/nɪr ðə frʌnt/', pos: 'phrase' }
+          { text: 'near the front', meaning: 'ở gần phía trước', ipa: '/nɪr ðə frʌnt/', pos: 'phrase' },
+          { text: 'of the cabin?', meaning: 'của khoang máy bay không?', ipa: '/ʌv ðə ˈkæb.ɪn/', pos: 'phrase' }
         ]
       },
       {
@@ -462,8 +471,10 @@ export const STARTER_LESSONS: Lesson[] = [
         vi: 'Chuyến bay nối chuyến của mình cất cánh sau bốn mươi phút nữa — làn ưu tiên ở đâu ạ?',
         media: null,
         tokens: [
+          { text: 'My', meaning: 'Của mình', ipa: '/maɪ/', pos: 'pron' },
           { text: 'connecting flight', meaning: 'chuyến bay nối chuyến', ipa: '/kəˈnek.tɪŋ flaɪt/', pos: 'n' },
           { text: 'leaves in', meaning: 'cất cánh trong vòng', ipa: '/liːvz ɪn/', pos: 'phrasal v' },
+          { text: 'forty minutes—where is the', meaning: 'bốn mươi phút nữa — ... ở đâu ạ?', ipa: '/ˈfɔːr.ti ˈmɪn.ɪts wer ɪz ðə/', pos: 'phrase' },
           { text: 'fast-track lane?', meaning: 'làn đi nhanh / ưu tiên', ipa: '/fæst træk leɪn/', pos: 'n' }
         ]
       }
