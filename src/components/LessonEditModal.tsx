@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { Lesson, LessonLevel, TopicInfo, TopicSummary } from '../../shared/schema';
 import { validateTopicInput } from '../../shared/topics';
+import { useFocusTrap } from '../lib/useFocusTrap';
 
 interface LessonEditModalProps {
   lesson: Lesson | null;
@@ -48,6 +49,21 @@ export function LessonEditModal({
     setErrorMsg('');
   }, [lesson]);
 
+  const sheetRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(Boolean(lesson), sheetRef);
+
+  useEffect(() => {
+    if (!lesson) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [lesson, onClose]);
+
   if (!lesson) return null;
 
   const parsedTags = tagsText
@@ -92,6 +108,8 @@ export function LessonEditModal({
         tags: parsedTags
       });
       onClose();
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Không thể lưu thay đổi bài học. Vui lòng thử lại.');
     } finally {
       setSaving(false);
     }
@@ -99,16 +117,17 @@ export function LessonEditModal({
 
   return (
     <div
+      ref={sheetRef}
       className="modal-backdrop"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
-      aria-label="Chỉnh sửa bài học"
+      aria-labelledby="lesson-edit-title"
       data-testid="lesson-edit-modal"
     >
       <form className="modal-sheet" onClick={(e) => e.stopPropagation()} onSubmit={handleSubmit}>
         <div className="modal-head">
-          <h3 className="modal-title">✏️ Chỉnh sửa bài học</h3>
+          <h3 id="lesson-edit-title" className="modal-title">✏️ Chỉnh sửa bài học</h3>
           <button type="button" className="icon-close-sm" onClick={onClose} aria-label="Đóng">
             ✕
           </button>

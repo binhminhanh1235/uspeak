@@ -132,7 +132,12 @@ export function syncStudyStateToCloud(state: StudyState) {
   }, 600);
 }
 
-export async function syncUpsertLessonToCloud(lesson: Lesson, isUpdate: boolean): Promise<void> {
+export interface SyncResult {
+  ok: boolean;
+  status?: number;
+}
+
+export async function syncUpsertLessonToCloud(lesson: Lesson, isUpdate: boolean): Promise<SyncResult> {
   try {
     if (isUpdate) {
       const res = await fetch(`/api/lessons/${encodeURIComponent(lesson.id)}`, {
@@ -140,60 +145,84 @@ export async function syncUpsertLessonToCloud(lesson: Lesson, isUpdate: boolean)
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ lesson })
       });
+      if (res.ok) return { ok: true, status: res.status };
       if (res.status === 404 || res.status === 400) {
-        await fetch('/api/lessons', {
+        const postRes = await fetch('/api/lessons', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ lesson })
         });
+        return { ok: postRes.ok, status: postRes.status };
       }
+      return { ok: false, status: res.status };
     } else {
-      await fetch('/api/lessons', {
+      const res = await fetch('/api/lessons', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ lesson })
       });
+      return { ok: res.ok, status: res.status };
     }
-  } catch {}
+  } catch {
+    return { ok: false };
+  }
 }
 
-export async function syncBatchLessonsToCloud(lessons: Lesson[]): Promise<void> {
-  if (lessons.length === 0) return;
+export async function syncBatchLessonsToCloud(lessons: Lesson[]): Promise<SyncResult> {
+  if (lessons.length === 0) return { ok: true };
   try {
-    await fetch('/api/lessons', {
+    const res = await fetch('/api/lessons', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ lessons })
     });
-  } catch {}
+    return { ok: res.ok, status: res.status };
+  } catch {
+    return { ok: false };
+  }
 }
 
-export async function syncDeleteLessonsToCloud(ids: string[]): Promise<void> {
-  if (ids.length === 0) return;
-  await Promise.allSettled(
-    ids.map((id) =>
-      fetch(`/api/lessons/${encodeURIComponent(id)}`, {
+export async function syncDeleteLessonsToCloud(ids: string[]): Promise<SyncResult> {
+  if (ids.length === 0) return { ok: true };
+  const results = await Promise.allSettled(
+    ids.map(async (id) => {
+      const res = await fetch(`/api/lessons/${encodeURIComponent(id)}`, {
         method: 'DELETE'
-      })
-    )
+      });
+      // DELETE 404 means already absent on server
+      return { ok: res.ok || res.status === 404, status: res.status };
+    })
   );
+  let lastStatus: number | undefined;
+  for (const r of results) {
+    if (r.status === 'rejected') return { ok: false };
+    lastStatus = r.value.status;
+    if (!r.value.ok) return { ok: false, status: r.value.status };
+  }
+  return { ok: true, status: lastStatus };
 }
 
-export async function syncUpsertTopicToCloud(topic: TopicInfo): Promise<void> {
+export async function syncUpsertTopicToCloud(topic: TopicInfo): Promise<SyncResult> {
   try {
-    await fetch(`/api/topics/${encodeURIComponent(topic.slug)}`, {
+    const res = await fetch(`/api/topics/${encodeURIComponent(topic.slug)}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ topic })
     });
-  } catch {}
+    return { ok: res.ok, status: res.status };
+  } catch {
+    return { ok: false };
+  }
 }
 
-export async function syncDeleteTopicToCloud(slug: string, reassignTo: string): Promise<void> {
+export async function syncDeleteTopicToCloud(slug: string, reassignTo: string): Promise<SyncResult> {
   try {
-    await fetch(
+    const res = await fetch(
       `/api/topics/${encodeURIComponent(slug)}?reassignTo=${encodeURIComponent(reassignTo)}`,
       { method: 'DELETE' }
     );
-  } catch {}
+    return { ok: res.ok || res.status === 404, status: res.status };
+  } catch {
+    return { ok: false };
+  }
 }

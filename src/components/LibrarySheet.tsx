@@ -11,6 +11,7 @@ import {
 import { STARTER_LESSONS } from '../../shared/starter-lessons';
 import { filterAndSortLessons, parseImportPayload } from '../../shared/topics';
 import { USPEAK_SKILL_MARKDOWN, generateMcpConfig } from '../lib/skill-bundle';
+import { useFocusTrap } from '../lib/useFocusTrap';
 import { LessonEditModal } from './LessonEditModal';
 import { TopicsManagerTab } from './TopicsManagerTab';
 
@@ -31,9 +32,9 @@ interface LibrarySheetProps {
   onUpdateLessonMeta: (
     lessonId: string,
     patch: { title: string; topic: string; level: LessonLevel; tags: string[] }
-  ) => Promise<void>;
-  onDeleteLessons: (lessonIds: string[]) => Promise<void>;
-  onBulkMoveTopic: (lessonIds: string[], targetTopic: string) => Promise<void>;
+  ) => Promise<boolean | void>;
+  onDeleteLessons: (lessonIds: string[]) => Promise<boolean | void>;
+  onBulkMoveTopic: (lessonIds: string[], targetTopic: string) => Promise<boolean | void>;
   onRestoreStarterLessons: () => Promise<number>;
   onImportBundle: (lessons: Lesson[], topics: TopicInfo[]) => Promise<void>;
   onUpsertTopic: (input: {
@@ -42,8 +43,8 @@ interface LibrarySheetProps {
     emoji: string;
     description: string;
   }) => Promise<TopicInfo | null>;
-  onDeleteTopic: (slug: string, reassignTo: string) => Promise<void>;
-  onRefreshLessons: () => Promise<void>;
+  onDeleteTopic: (slug: string, reassignTo: string) => Promise<boolean | void>;
+  onRefreshLessons: () => Promise<{ isOfflineFallback?: boolean } | void>;
 }
 
 export function LibrarySheet({
@@ -223,9 +224,12 @@ export function LibrarySheet({
 
   const currentFilterTopicInfo =
     filterTopic !== 'all' && filterTopic !== 'saved' ? topicMap.get(filterTopic) : null;
+  const sheetRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(isOpen && !editingLesson, sheetRef);
 
   return (
     <div
+      ref={sheetRef}
       className="library-overlay"
       role="dialog"
       aria-modal="true"
@@ -323,8 +327,16 @@ export function LibrarySheet({
               type="button"
               className="refresh-btn"
               onClick={async () => {
-                await onRefreshLessons();
-                showToast('↻ Đã đồng bộ dữ liệu mới nhất');
+                try {
+                  const res = await onRefreshLessons();
+                  if (res && res.isOfflineFallback) {
+                    showToast('⚠️ Đang offline — hiển thị dữ liệu trên máy');
+                  } else {
+                    showToast('↻ Đã đồng bộ dữ liệu mới nhất');
+                  }
+                } catch {
+                  showToast('⚠️ Không thể đồng bộ từ server');
+                }
               }}
               title="Đồng bộ bài mới từ server"
             >
@@ -595,9 +607,13 @@ export function LibrarySheet({
                           type="button"
                           className="lesson-confirm-del-btn"
                           onClick={async () => {
-                            await onDeleteLessons([lesson.id]);
+                            const synced = await onDeleteLessons([lesson.id]);
                             setConfirmDeleteId(null);
-                            showToast(`🗑️ Đã xoá "${lesson.title}"`);
+                            showToast(
+                              synced === false
+                                ? '✓ Đã xoá trên máy (chưa đồng bộ được, sẽ thử lại)'
+                                : `🗑️ Đã xoá "${lesson.title}"`
+                            );
                           }}
                           data-testid={`lesson-confirm-delete-${lesson.id}`}
                         >
@@ -672,10 +688,14 @@ export function LibrarySheet({
                   disabled={selectedIds.size === 0}
                   onClick={async () => {
                     const ids = Array.from(selectedIds);
-                    await onBulkMoveTopic(ids, bulkMoveTarget);
+                    const synced = await onBulkMoveTopic(ids, bulkMoveTarget);
                     setSelectedIds(new Set());
                     setSelectMode(false);
-                    showToast(`🏷️ Đã chuyển ${ids.length} bài sang "${bulkMoveTarget}"`);
+                    showToast(
+                      synced === false
+                        ? '✓ Đã lưu trên máy (chưa đồng bộ được, sẽ thử lại)'
+                        : `🏷️ Đã chuyển ${ids.length} bài sang "${bulkMoveTarget}"`
+                    );
                   }}
                   data-testid="bulk-move-btn"
                 >
@@ -697,11 +717,15 @@ export function LibrarySheet({
                     className="topic-act-btn danger-solid"
                     onClick={async () => {
                       const ids = Array.from(selectedIds);
-                      await onDeleteLessons(ids);
+                      const synced = await onDeleteLessons(ids);
                       setSelectedIds(new Set());
                       setSelectMode(false);
                       setConfirmBulkDelete(false);
-                      showToast(`🗑️ Đã xoá ${ids.length} bài học`);
+                      showToast(
+                        synced === false
+                          ? '✓ Đã xoá trên máy (chưa đồng bộ được, sẽ thử lại)'
+                          : `🗑️ Đã xoá ${ids.length} bài học`
+                      );
                     }}
                     data-testid="bulk-delete-confirm-btn"
                   >
@@ -729,8 +753,12 @@ export function LibrarySheet({
               return res;
             }}
             onDeleteTopic={async (slug, reassignTo) => {
-              await onDeleteTopic(slug, reassignTo);
-              showToast(`🗑️ Đã xoá chủ đề "${slug}" & chuyển bài sang "${reassignTo}"`);
+              const synced = await onDeleteTopic(slug, reassignTo);
+              showToast(
+                synced === false
+                  ? '✓ Đã xoá trên máy (chưa đồng bộ được, sẽ thử lại)'
+                  : `🗑️ Đã xoá chủ đề "${slug}" & chuyển bài sang "${reassignTo}"`
+              );
             }}
           />
         </div>
@@ -796,8 +824,12 @@ export function LibrarySheet({
         topics={topics}
         onClose={() => setEditingLesson(null)}
         onSaveLesson={async (id, patch) => {
-          await onUpdateLessonMeta(id, patch);
-          showToast('✓ Đã cập nhật bài học');
+          const synced = await onUpdateLessonMeta(id, patch);
+          showToast(
+            synced === false
+              ? '✓ Đã lưu trên máy (chưa đồng bộ được, sẽ thử lại)'
+              : '✓ Đã cập nhật bài học'
+          );
         }}
         onCreateTopicInline={onUpsertTopic}
       />

@@ -60,6 +60,7 @@ export function App() {
   const [studyState, setStudyState] = useState<StudyState>(DEFAULT_STUDY_STATE);
 
   const [currentLessonId, setCurrentLessonId] = useState<string>(STARTER_LESSONS[0].id);
+  const [isLoading, setIsLoading] = useState<boolean>(true);
   const [activeSentenceIdx, setActiveSentenceIdx] = useState<number>(0);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [karaokeTokenIdx, setKaraokeTokenIdx] = useState<number>(-1);
@@ -83,6 +84,7 @@ export function App() {
   const wasPlayingBeforeLookupRef = useRef<boolean>(false);
   const playSessionRef = useRef<number>(0);
   const gapIntervalRef = useRef<any>(null);
+  const loopTimerRef = useRef<any>(null);
   const edgeSwipeRef = useRef<{ x: number; y: number } | null>(null);
 
   const theme = useMemo(() => getThemeById(settings.themeId), [settings.themeId]);
@@ -108,23 +110,31 @@ export function App() {
   useEffect(() => {
     let mounted = true;
     (async () => {
-      const [loadedSettings, loadedState, loadedLessons, enVoices] = await Promise.all([
-        idbLoadSettings(),
-        idbLoadStudyState(),
-        loadLessonsUnified(),
-        getEnglishVoices()
-      ]);
-      if (!mounted) return;
-      setSettings(loadedSettings);
-      setStudyState(loadedState);
-      setCustomTopics(loadedLessons.topics);
-      if (loadedLessons.lessons.length > 0) {
+      try {
+        const [loadedSettings, loadedState, loadedLessons, enVoices] = await Promise.all([
+          idbLoadSettings(),
+          idbLoadStudyState(),
+          loadLessonsUnified(),
+          getEnglishVoices()
+        ]);
+        if (!mounted) return;
+        setSettings(loadedSettings);
+        setStudyState(loadedState);
+        setCustomTopics(loadedLessons.topics);
         setLessons(loadedLessons.lessons);
-        const match = loadedLessons.lessons.find((l) => l.id === loadedSettings.lastLessonId);
-        setCurrentLessonId(match ? match.id : loadedLessons.lessons[0].id);
+        if (loadedLessons.lessons.length > 0) {
+          const match = loadedLessons.lessons.find((l) => l.id === loadedSettings.lastLessonId);
+          setCurrentLessonId(match ? match.id : loadedLessons.lessons[0].id);
+        }
+        setVoices(enVoices);
+        musicController.warm();
+      } catch {
+        if (!mounted) return;
+        setThemeToast('⚠️ Lỗi tải dữ liệu, đang dùng dữ liệu trên máy');
+        setTimeout(() => setThemeToast(''), 2500);
+      } finally {
+        if (mounted) setIsLoading(false);
       }
-      setVoices(enVoices);
-      musicController.warm();
     })();
     return () => {
       mounted = false;
@@ -217,6 +227,10 @@ export function App() {
 
   const stopPlayback = useCallback(() => {
     playSessionRef.current += 1;
+    if (loopTimerRef.current) {
+      clearTimeout(loopTimerRef.current);
+      loopTimerRef.current = null;
+    }
     clearGapTimer();
     stopSpeech();
     setIsPlaying(false);
@@ -274,7 +288,13 @@ export function App() {
         if (settings.loopSentence) {
           // Re-trigger same sentence
           setIsPlaying(false);
-          setTimeout(() => setIsPlaying(true), 60);
+          if (loopTimerRef.current) clearTimeout(loopTimerRef.current);
+          loopTimerRef.current = setTimeout(() => {
+            loopTimerRef.current = null;
+            if (playSessionRef.current === sessionId) {
+              setIsPlaying(true);
+            }
+          }, 60);
           return;
         }
         if (activeSentenceIdx < currentLesson.sentences.length - 1) {
@@ -394,8 +414,49 @@ export function App() {
   // Keyboard shortcuts
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement)?.tagName?.toLowerCase();
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase();
       if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+
+      const hasEditModal = Boolean(
+        typeof document !== 'undefined' && document.querySelector('[data-testid="lesson-edit-modal"]')
+      );
+      const hasAudioMenu = Boolean(
+        typeof document !== 'undefined' && document.querySelector('[data-testid="audio-settings-popover"]')
+      );
+
+      if (e.code === 'Escape') {
+        if (activeLookup) {
+          handleCloseLookup();
+        } else if (hasEditModal) {
+          // Handled by LessonEditModal itself
+          return;
+        } else if (lightboxMedia) {
+          setLightboxMedia(null);
+        } else if (topicPickerOpen) {
+          setTopicPickerOpen(false);
+        } else if (hasAudioMenu) {
+          return;
+        } else if (drawerOpen) {
+          setDrawerOpen(false);
+        } else if (libraryOpen) {
+          setLibraryOpen(false);
+        }
+        return;
+      }
+
+      const anyOverlayOpen = Boolean(
+        activeLookup ||
+          hasEditModal ||
+          lightboxMedia ||
+          topicPickerOpen ||
+          hasAudioMenu ||
+          drawerOpen ||
+          libraryOpen ||
+          target?.closest('[role="dialog"]')
+      );
+      if (anyOverlayOpen) return;
+
       if (e.code === 'Space') {
         e.preventDefault();
         if (isPlaying) stopPlayback();
@@ -404,17 +465,20 @@ export function App() {
         setActiveSentenceIdx((i) => Math.min(currentLesson.sentences.length - 1, i + 1));
       } else if (e.code === 'ArrowLeft') {
         setActiveSentenceIdx((i) => Math.max(0, i - 1));
-      } else if (e.code === 'Escape') {
-        setActiveLookup(null);
-        setDrawerOpen(false);
-        setLibraryOpen(false);
-        setTopicPickerOpen(false);
-        setLightboxMedia(null);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [isPlaying, stopPlayback, currentLesson.sentences.length]);
+  }, [
+    isPlaying,
+    stopPlayback,
+    currentLesson.sentences.length,
+    activeLookup,
+    lightboxMedia,
+    topicPickerOpen,
+    drawerOpen,
+    libraryOpen
+  ]);
 
   const handleRandomTheme = () => {
     const next = pickRandomNextTheme(settings.themeId);
@@ -481,16 +545,16 @@ export function App() {
         idbSaveCustomTopics(next);
         return next;
       });
-      syncUpsertTopicToCloud(savedTopic);
+      await syncUpsertTopicToCloud(savedTopic);
       return savedTopic;
     },
     []
   );
 
   const handleDeleteTopic = useCallback(
-    async (slug: string, reassignTo: string) => {
+    async (slug: string, reassignTo: string): Promise<boolean> => {
       const cleanSlug = slug.trim().toLowerCase();
-      if (isCoreTopic(cleanSlug)) return;
+      if (isCoreTopic(cleanSlug)) return false;
       const target =
         reassignTo && reassignTo !== cleanSlug
           ? reassignTo
@@ -525,7 +589,8 @@ export function App() {
       if (settings.activeTopic === cleanSlug) {
         updateSettings({ activeTopic: target });
       }
-      syncDeleteTopicToCloud(cleanSlug, target);
+      const res = await syncDeleteTopicToCloud(cleanSlug, target);
+      return res.ok;
     },
     [settings.activeTopic, updateSettings]
   );
@@ -534,7 +599,7 @@ export function App() {
     async (
       lessonId: string,
       patch: { title: string; topic: string; level: LessonLevel; tags: string[] }
-    ) => {
+    ): Promise<boolean> => {
       let updatedLesson: Lesson | null = null;
       const now = new Date().toISOString();
       setLessons((prev) =>
@@ -554,13 +619,15 @@ export function App() {
       );
       if (updatedLesson) {
         await idbSaveLesson(updatedLesson);
-        syncUpsertLessonToCloud(updatedLesson, true);
+        const res = await syncUpsertLessonToCloud(updatedLesson, true);
+        return res.ok;
       }
+      return true;
     },
     []
   );
 
-  const handleBulkMoveTopic = useCallback(async (lessonIds: string[], targetTopic: string) => {
+  const handleBulkMoveTopic = useCallback(async (lessonIds: string[], targetTopic: string): Promise<boolean> => {
     const idSet = new Set(lessonIds);
     const now = new Date().toISOString();
     const changed: Lesson[] = [];
@@ -579,26 +646,24 @@ export function App() {
     );
     if (changed.length > 0) {
       await idbSaveLessons(changed);
-      syncBatchLessonsToCloud(changed);
+      const res = await syncBatchLessonsToCloud(changed);
+      return res.ok;
     }
+    return true;
   }, []);
 
   const handleDeleteLessons = useCallback(
-    async (lessonIds: string[]) => {
-      if (lessonIds.length === 0) return;
+    async (lessonIds: string[]): Promise<boolean> => {
+      if (lessonIds.length === 0) return true;
       const delSet = new Set(lessonIds);
+      const remaining = lessons.filter((l) => !delSet.has(l.id));
+      const fallbackId = delSet.has(currentLessonId) ? remaining[0]?.id || '' : '';
+
       const existingDeleted = await idbLoadDeletedLessonIds();
       await idbSaveDeletedLessonIds([...existingDeleted, ...lessonIds]);
       await idbDeleteLessons(lessonIds);
 
-      let fallbackId = '';
-      setLessons((prev) => {
-        const next = prev.filter((l) => !delSet.has(l.id));
-        if (delSet.has(currentLessonId)) {
-          fallbackId = next[0]?.id || '';
-        }
-        return next;
-      });
+      setLessons(remaining);
 
       if (fallbackId) {
         switchToLesson(fallbackId);
@@ -609,9 +674,10 @@ export function App() {
         savedLessonIds: prev.savedLessonIds.filter((id) => !delSet.has(id))
       }));
 
-      syncDeleteLessonsToCloud(lessonIds);
+      const res = await syncDeleteLessonsToCloud(lessonIds);
+      return res.ok;
     },
-    [currentLessonId, switchToLesson, updateStudyState]
+    [lessons, currentLessonId, switchToLesson, updateStudyState]
   );
 
   const handleRestoreStarterLessons = useCallback(async (): Promise<number> => {
@@ -834,28 +900,61 @@ export function App() {
         </div>
       )}
 
-      {/* 2. Dynamic Height Media Area */}
-      <DynamicMediaArea
-        media={activeSentence?.media}
-        onOpenLightbox={(m) => setLightboxMedia(m)}
-        onSwipePrevLesson={handlePrevLesson}
-        onSwipeNextLesson={handleNextLesson}
-      />
+      {/* 2. Dynamic Height Media Area & 3. Transcript Area (or Empty State) */}
+      {!isLoading && lessons.length === 0 ? (
+        <main className="empty-feed-state" data-testid="empty-feed-state">
+          <div style={{ fontSize: '2.2rem', marginBottom: '8px' }}>📚</div>
+          <h2 style={{ margin: '0 0 8px', fontSize: '1.1rem' }}>Chưa có bài học nào</h2>
+          <p style={{ margin: '0 0 16px', color: 'var(--text-muted)', fontSize: '0.9rem' }}>
+            Bạn có thể khôi phục 6 bài học mẫu hoặc mở Thư viện để thêm bài mới.
+          </p>
+          <div style={{ display: 'flex', gap: '10px', justifyContent: 'center', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="token-action-btn primary"
+              onClick={async () => {
+                await handleRestoreStarterLessons();
+              }}
+              data-testid="restore-starter-cta"
+            >
+              ↺ Khôi phục bài mẫu
+            </button>
+            <button
+              type="button"
+              className="token-action-btn"
+              onClick={() => {
+                setLibraryInitialTab('lessons');
+                setLibraryOpen(true);
+              }}
+            >
+              📚 Mở thư viện
+            </button>
+          </div>
+        </main>
+      ) : (
+        <>
+          <DynamicMediaArea
+            media={activeSentence?.media}
+            onOpenLightbox={(m) => setLightboxMedia(m)}
+            onSwipePrevLesson={handlePrevLesson}
+            onSwipeNextLesson={handleNextLesson}
+          />
 
-      {/* 3. Interactive Transcript Area */}
-      <TranscriptArea
-        lesson={currentLesson}
-        activeSentenceIdx={activeSentenceIdx}
-        activeKaraokeTokenIdx={karaokeTokenIdx}
-        isPlaying={isPlaying}
-        blindListening={settings.blindListening}
-        activeLookup={activeLookup}
-        savedVocabKeys={savedVocabKeys}
-        onSelectSentence={(idx) => setActiveSentenceIdx(idx)}
-        onTokenHoldLookup={handleTokenHoldLookup}
-        onSwipePrevLesson={handlePrevLesson}
-        onSwipeNextLesson={handleNextLesson}
-      />
+          <TranscriptArea
+            lesson={currentLesson}
+            activeSentenceIdx={activeSentenceIdx}
+            activeKaraokeTokenIdx={karaokeTokenIdx}
+            isPlaying={isPlaying}
+            blindListening={settings.blindListening}
+            activeLookup={activeLookup}
+            savedVocabKeys={savedVocabKeys}
+            onSelectSentence={(idx) => setActiveSentenceIdx(idx)}
+            onTokenHoldLookup={handleTokenHoldLookup}
+            onSwipePrevLesson={handlePrevLesson}
+            onSwipeNextLesson={handleNextLesson}
+          />
+        </>
+      )}
 
       {/* 4. Bottom Control Bar */}
       <BottomControlBar

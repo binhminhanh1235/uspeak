@@ -28,6 +28,7 @@ export function TopicsManagerTab({
   const [editTitle, setEditTitle] = useState('');
   const [editEmoji, setEditEmoji] = useState('📚');
   const [editDesc, setEditDesc] = useState('');
+  const [editError, setEditError] = useState('');
 
   const [deletingSlug, setDeletingSlug] = useState<string | null>(null);
   const [reassignTarget, setReassignTarget] = useState<string>(DEFAULT_FALLBACK_TOPIC);
@@ -61,10 +62,21 @@ export function TopicsManagerTab({
     setEditTitle(t.title);
     setEditEmoji(t.emoji);
     setEditDesc(t.description || '');
+    setEditError('');
   };
 
   const saveEdit = async (slug: string) => {
-    if (!editTitle.trim()) return;
+    const val = validateTopicInput({
+      slug,
+      title: editTitle,
+      emoji: editEmoji.trim() || '📚',
+      description: editDesc
+    });
+    if (!val.valid) {
+      setEditError(val.errors[0]?.message || 'Chủ đề không hợp lệ.');
+      return;
+    }
+    setEditError('');
     await onUpsertTopic({
       slug,
       title: editTitle.trim(),
@@ -243,6 +255,7 @@ export function TopicsManagerTab({
                 </>
               ) : (
                 <div className="topic-edit-inline">
+                  {editError && <div className="modal-error">{editError}</div>}
                   <div className="inline-new-topic-row">
                     <input
                       type="text"

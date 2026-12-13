@@ -1,5 +1,6 @@
-import { useEffect, useRef } from 'preact/hooks';
+import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { LessonToken } from '../../shared/schema';
+import { useFocusTrap } from '../lib/useFocusTrap';
 
 export interface ActiveTokenLookup {
   lessonId: string;
@@ -24,25 +25,41 @@ export function TokenPopover({
   onClose
 }: TokenPopoverProps) {
   const cardRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  useFocusTrap(true, cardRef);
 
   const vw = typeof window !== 'undefined' ? window.innerWidth : 390;
   const vh = typeof window !== 'undefined' ? window.innerHeight : 844;
-  const popWidth = Math.min(286, vw - 24);
+  const shellEl = typeof document !== 'undefined' ? document.querySelector('.app-shell') : null;
+  const shellRect = shellEl ? shellEl.getBoundingClientRect() : { left: 0, right: vw, width: vw };
+  const boundLeft = Math.max(0, shellRect.left);
+  const boundRight = Math.min(vw, shellRect.right);
+  const popWidth = Math.min(286, boundRight - boundLeft - 24);
   const centerX = lookup.anchorRect.left + lookup.anchorRect.width / 2;
-  const left = Math.max(12, Math.min(vw - popWidth - 12, centerX - popWidth / 2));
+  const left = Math.max(boundLeft + 12, Math.min(boundRight - popWidth - 12, centerX - popWidth / 2));
 
   const placeAbove = lookup.anchorRect.top > vh * 0.42;
-  const stylePos = placeAbove
-    ? { bottom: `${Math.max(90, vh - lookup.anchorRect.top + 10)}px`, left: `${left}px`, width: `${popWidth}px` }
-    : { top: `${Math.min(vh - 210, lookup.anchorRect.bottom + 10)}px`, left: `${left}px`, width: `${popWidth}px` };
+  const initialTop = placeAbove
+    ? Math.max(12, lookup.anchorRect.top - 180)
+    : Math.min(vh - 210, lookup.anchorRect.bottom + 10);
+
+  const [clampedTop, setClampedTop] = useState<number>(initialTop);
+
+  useLayoutEffect(() => {
+    const el = cardRef.current;
+    if (!el) return;
+    const cardH = el.getBoundingClientRect().height || 170;
+    const preferredTop = placeAbove
+      ? lookup.anchorRect.top - cardH - 10
+      : lookup.anchorRect.bottom + 10;
+    const safeTop = Math.max(12, Math.min(vh - cardH - 12, preferredTop));
+    setClampedTop(safeTop);
+  }, [lookup, placeAbove, vh]);
+
+  const stylePos = {
+    top: `${clampedTop}px`,
+    left: `${left}px`,
+    width: `${popWidth}px`
+  };
 
   return (
     <div
@@ -57,6 +74,7 @@ export function TokenPopover({
         className="token-popover-card"
         style={stylePos}
         role="dialog"
+        aria-modal="true"
         aria-label={`Tra từ ${lookup.token.text}`}
         data-testid="token-popover"
         onClick={(e) => e.stopPropagation()}

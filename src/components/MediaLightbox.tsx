@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useRef, useState } from 'preact/hooks';
 import { SentenceMedia } from '../../shared/schema';
 import { sanitizeSvgDom } from '../lib/sanitize-svg-dom';
+import { useFocusTrap } from '../lib/useFocusTrap';
 import { DiagramRenderer } from './DiagramRenderer';
 
 interface MediaLightboxProps {
@@ -11,23 +12,31 @@ interface MediaLightboxProps {
 export function MediaLightbox({ media, onClose }: MediaLightboxProps) {
   const [scale, setScale] = useState(1);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
+  const backdropRef = useRef<HTMLDivElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
   const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const pinchStartRef = useRef<{ dist: number; scale: number } | null>(null);
   const dragStartRef = useRef<{ x: number; y: number; ox: number; oy: number } | null>(null);
+  const draggedRef = useRef(false);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  useFocusTrap(true, backdropRef);
 
   const clampScale = (s: number) => Math.max(1, Math.min(4, s));
+
+  const clampOffset = (ox: number, oy: number, s: number) => {
+    const rect = stageRef.current?.getBoundingClientRect();
+    const maxX = rect ? ((s - 1) * rect.width) / 2 : (s - 1) * 180;
+    const maxY = rect ? ((s - 1) * rect.height) / 2 : (s - 1) * 260;
+    return {
+      x: Math.max(-maxX, Math.min(maxX, ox)),
+      y: Math.max(-maxY, Math.min(maxY, oy))
+    };
+  };
 
   const onPointerDown = (e: PointerEvent) => {
     (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
     pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    draggedRef.current = false;
 
     if (pointersRef.current.size === 2) {
       const pts = Array.from(pointersRef.current.values());
@@ -44,22 +53,29 @@ export function MediaLightbox({ media, onClose }: MediaLightboxProps) {
     pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
     if (pointersRef.current.size === 2 && pinchStartRef.current) {
+      draggedRef.current = true;
       const pts = Array.from(pointersRef.current.values());
       const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
       const next = clampScale((dist / Math.max(1, pinchStartRef.current.dist)) * pinchStartRef.current.scale);
       setScale(next);
+      setOffset((prev) => clampOffset(prev.x, prev.y, next));
     } else if (pointersRef.current.size === 1 && dragStartRef.current && scale > 1) {
-      setOffset({
-        x: dragStartRef.current.ox + (e.clientX - dragStartRef.current.x),
-        y: dragStartRef.current.oy + (e.clientY - dragStartRef.current.y)
-      });
+      const dx = e.clientX - dragStartRef.current.x;
+      const dy = e.clientY - dragStartRef.current.y;
+      if (Math.abs(dx) > 5 || Math.abs(dy) > 5) draggedRef.current = true;
+      setOffset(clampOffset(dragStartRef.current.ox + dx, dragStartRef.current.oy + dy, scale));
     }
   };
 
   const onPointerUp = (e: PointerEvent) => {
     pointersRef.current.delete(e.pointerId);
     if (pointersRef.current.size < 2) pinchStartRef.current = null;
-    if (pointersRef.current.size === 0) dragStartRef.current = null;
+    if (pointersRef.current.size === 1) {
+      const remaining = Array.from(pointersRef.current.values())[0];
+      dragStartRef.current = { x: remaining.x, y: remaining.y, ox: offset.x, oy: offset.y };
+    } else if (pointersRef.current.size === 0) {
+      dragStartRef.current = null;
+    }
   };
 
   const onWheel = (e: WheelEvent) => {
@@ -68,6 +84,7 @@ export function MediaLightbox({ media, onClose }: MediaLightboxProps) {
     setScale((prev) => {
       const next = clampScale(prev + delta);
       if (next === 1) setOffset({ x: 0, y: 0 });
+      else setOffset((o) => clampOffset(o.x, o.y, next));
       return next;
     });
   };
@@ -83,13 +100,14 @@ export function MediaLightbox({ media, onClose }: MediaLightboxProps) {
 
   return (
     <div
+      ref={backdropRef}
       className="lightbox-backdrop"
       role="dialog"
       aria-modal="true"
       aria-label="Phóng to hình ảnh / sơ đồ"
       data-testid="media-lightbox"
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget && scale === 1) onClose();
       }}
     >
       <div className="lightbox-toolbar">
@@ -122,7 +140,13 @@ export function MediaLightbox({ media, onClose }: MediaLightboxProps) {
       </div>
 
       <div
+        ref={stageRef}
         className="lightbox-stage"
+        onClick={(e) => {
+          if (e.target === e.currentTarget && scale === 1 && !draggedRef.current) {
+            onClose();
+          }
+        }}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}

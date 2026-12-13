@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { SavedVocabItem } from '../../shared/schema';
+import { useFocusTrap } from '../lib/useFocusTrap';
 import {
   SrsRating,
   formatDueStatus,
@@ -105,6 +106,16 @@ export function VocabNotesDrawer({
     }, 280);
   };
 
+  const backdropRef = useRef<HTMLDivElement>(null);
+  const drawerRef = useRef<HTMLElement>(null);
+  useFocusTrap(isOpen, drawerRef);
+
+  useEffect(() => {
+    if (backdropRef.current) {
+      (backdropRef.current as any).inert = !isOpen;
+    }
+  }, [isOpen]);
+
   const handleAppendQuickNote = (e: Event) => {
     e.preventDefault();
     const trimmed = quickNote.trim();
@@ -118,6 +129,7 @@ export function VocabNotesDrawer({
 
   return (
     <div
+      ref={backdropRef}
       className={`drawer-backdrop ${isOpen ? 'open' : ''}`}
       aria-hidden={!isOpen}
       data-testid="vocab-drawer-backdrop"
@@ -126,15 +138,16 @@ export function VocabNotesDrawer({
       }}
     >
       <aside
+        ref={drawerRef}
         className={`vocab-drawer ${isOpen ? 'open' : ''}`}
         role="dialog"
         aria-modal="true"
-        aria-label="Sổ từ vựng & Ghi chú"
+        aria-labelledby="vocab-drawer-title"
         data-testid="vocab-drawer"
       >
         <header className="drawer-header">
           <div>
-            <div className="drawer-title">SỔ TỪ VỰNG &amp; GHI CHÚ</div>
+            <div id="vocab-drawer-title" className="drawer-title">SỔ TỪ VỰNG &amp; GHI CHÚ</div>
             <div className="drawer-subtitle">{lessonTitle}</div>
           </div>
           <button
