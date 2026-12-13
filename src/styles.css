@@ -254,6 +254,10 @@ select {
   background: linear-gradient(155deg, var(--surface-elevated) 0%, var(--surface) 100%);
 }
 
+.media-stage .diagram-card {
+  padding-bottom: 36px;
+}
+
 .diagram-header {
   margin-bottom: 10px;
 }
